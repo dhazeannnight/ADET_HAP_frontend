@@ -1,42 +1,52 @@
 import { CONFIG } from "./config";
-import { getAccessToken } from "./auth";
+import { clearTokens, getAccessToken } from "./auth";
 
 interface FetchOptions extends RequestInit {
-    requiresAuth?: boolean;
+  requiresAuth?: boolean;
 }
 
 export async function apiClient<T>(
-    endpoint: string,
-    options: FetchOptions = {}
+  endpoint: string,
+  options: FetchOptions = {}
 ): Promise<T> {
-    const { requiresAuth = false, headers, ...restOptions } = options;
+  const { requiresAuth = false, headers, ...restOptions } = options;
 
-    const defaultHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-    };
+  const defaultHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
 
-    if (requiresAuth) {
-        const token = getAccessToken();
-        if (token) {
-            defaultHeaders["Authorization"] = `Bearer ${token}`;
-        }
+  if (requiresAuth) {
+    const token = getAccessToken();
+    if (token) {
+      defaultHeaders["Authorization"] = `Bearer ${token}`;
     }
+  }
 
-    const response = await fetch(`${CONFIG.API_BASE_URL}${endpoint}`, {
-        headers: {
-            ...defaultHeaders,
-            ...headers,
-        },
-        ...restOptions,
-    });
+  const response = await fetch(`${CONFIG.API_BASE_URL}${endpoint}`, {
+    headers: {
+      ...defaultHeaders,
+      ...headers,
+    },
+    ...restOptions,
+  });
 
-    const data = await response.json();
-
-    if (!response.ok) {
-        const errorMessage =
-            Array.isArray(data.message) ? data.message.join(", ") : data.message || "An unexpected error occurred.";
-        throw new Error(errorMessage);
+  if (response.status === 401 && requiresAuth) {
+    clearTokens();
+    if (typeof window !== "undefined") {
+      window.location.href = CONFIG.ROUTES.LOGIN;
     }
+    throw new Error("Session expired. Please log in again.");
+  }
 
-    return data as T;
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : {};
+
+  if (!response.ok) {
+    const errorMessage = Array.isArray(data.message)
+      ? data.message.join(", ")
+      : data.message || "An unexpected error occurred.";
+    throw new Error(errorMessage);
+  }
+
+  return data as T;
 }

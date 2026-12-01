@@ -3,16 +3,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
-import { Eye, EyeOff, Lock, User } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, Lock, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -117,7 +111,7 @@ function Background({ animate = true }: { animate?: boolean }) {
       {floatingItems.map((item, i) => (
         <motion.div
           key={i}
-          className="absolute text-[#FFE22E]/30"
+          className="absolute text-[#FFE22E]/45"
           style={{ left: item.x }}
           initial={{ y: "105vh", opacity: 0 }}
           animate={
@@ -125,7 +119,7 @@ function Background({ animate = true }: { animate?: boolean }) {
               ? {
                 y: ["105vh", "-15vh"],
                 rotate: [0, 20, -20, 0],
-                opacity: [0, 0.65, 0.65, 0],
+                opacity: [0, 0.9, 0.9, 0],
               }
               : undefined
           }
@@ -142,7 +136,7 @@ function Background({ animate = true }: { animate?: boolean }) {
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.85"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -261,6 +255,8 @@ export default function AuthCard() {
   const [isUsernameFocused, setIsUsernameFocused] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [loginAttempts, setLoginAttempts] = useState(0);
+  const [showSuccessPopup, setShowSuccessPopup] = useState(false);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
 
   const busy = useRef(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -278,10 +274,46 @@ export default function AuthCard() {
     return () => ro.disconnect();
   }, []);
 
+  const checkUsernameAvailability = async () => {
+    if (mode !== "register") return;
+    const trimmed = username.trim().toLowerCase();
+    if (!trimmed) return;
+
+    try {
+      const loginRes = await fetch("https://adet-hap.onrender.com/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: process.env.NEXT_PUBLIC_SERVICE_USERNAME,
+          password: process.env.NEXT_PUBLIC_SERVICE_PASSWORD,
+        }),
+      });
+      if (!loginRes.ok) return;
+      const loginData = await loginRes.json();
+      const token = loginData.accessToken || loginData.access_token || loginData.token;
+
+      const res = await fetch("https://adet-hap.onrender.com/users", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const users: Array<{ username?: string }> = await res.json();
+      const exists =
+        Array.isArray(users) &&
+        users.some((u) => u.username?.trim().toLowerCase() === trimmed);
+
+      if (exists) {
+        setUsernameError("Username is taken. Please choose another.");
+      }
+    } catch {
+      // Ignore network errors on blur
+    }
+  };
+
   const switchMode = (next: Mode) => {
     if (busy.current) return;
     busy.current = true;
     setError(null);
+    setUsernameError(null);
     setPassword("");
     setConfirm("");
     setShowPassword(false);
@@ -313,6 +345,10 @@ export default function AuthCard() {
       return;
     }
 
+    if (mode === "register" && usernameError) {
+      return;
+    }
+
     if (mode === "register" && password.length < 8) {
       setError("Password must be at least 8 characters long.");
       return;
@@ -328,13 +364,29 @@ export default function AuthCard() {
       return;
     }
 
-    if (mode === "login" && loginAttempts >= 3) {
+    if (mode === "login" && loginAttempts >= 5) {
       setError("Too many failed login attempts. Please try again later.");
       return;
     }
 
     try {
       setLoading(true);
+
+      if (mode === "register") {
+        const usersRes = await fetch("https://adet-hap.onrender.com/users");
+        if (usersRes.ok) {
+          const users: Array<{ username?: string }> = await usersRes.json();
+          const exists =
+            Array.isArray(users) &&
+            users.some((u) => u.username?.trim().toLowerCase() === username.trim().toLowerCase());
+
+          if (exists) {
+            setUsernameError("Username is taken. Please choose another.");
+            return;
+          }
+        }
+      }
+
       const endpoint = mode === "login" ? "/auth/login" : "/auth/register";
       const response = await fetch(`https://adet-hap.onrender.com${endpoint}`, {
         method: "POST",
@@ -347,34 +399,74 @@ export default function AuthCard() {
       if (!response.ok) {
         if (mode === "login") {
           setLoginAttempts((prev) => prev + 1);
-          if (response.status === 401 || response.status === 400 || data.message?.toLowerCase().includes("password") || data.message?.toLowerCase().includes("credentials")) {
-            setError("Incorrect password. Please try again.");
+          if (response.status === 401 || response.status === 400 || response.status === 404 || data.message?.toLowerCase().includes("password") || data.message?.toLowerCase().includes("credentials")) {
+            setError("Invalid username or password. Please try again.");
             return;
           }
         }
-
-        if (mode === "register" && (response.status === 400 || response.status === 409 || data.message?.toLowerCase().includes("taken") || data.message?.toLowerCase().includes("exist"))) {
-          setError("That username is taken. Please try again.");
+        if (
+          mode === "register" &&
+          (response.status === 400 ||
+            response.status === 409 ||
+            response.status === 500 ||
+            data.message?.toLowerCase().includes("taken") ||
+            data.message?.toLowerCase().includes("exist") ||
+            data.message?.toLowerCase().includes("internal server error"))
+        ) {
+          setUsernameError("Username is taken. Please choose another.");
           return;
         }
 
         throw new Error(data.message || "Authentication failed");
       }
 
-      const accessToken = data.accessToken || data.access_token || data.token;
-      const refreshToken = data.refreshToken || data.refresh_token || "";
+      let accessToken = data.accessToken || data.access_token || data.token;
+      let refreshToken = data.refreshToken || data.refresh_token || "";
+
+      // If /auth/register succeeded without returning tokens, auto-login immediately
+      if (!accessToken && mode === "register") {
+        const loginRes = await fetch("https://adet-hap.onrender.com/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: username.trim(), password }),
+        });
+
+        if (loginRes.ok) {
+          const loginData = await loginRes.json();
+          accessToken =
+            loginData.accessToken || loginData.access_token || loginData.token;
+          refreshToken =
+            loginData.refreshToken || loginData.refresh_token || "";
+        }
+      }
 
       if (accessToken) {
         setTokens(accessToken, refreshToken);
+        if (mode === "register") {
+          setShowSuccessPopup(true);
+          timers.current.push(
+            setTimeout(() => {
+              router.push("/dashboard");
+            }, 1500)
+          );
+        } else {
+          router.push("/dashboard");
+        }
+      } else if (mode === "login") {
+        setLoginAttempts((prev) => prev + 1);
+        setError("Invalid username or password. Please try again.");
+      } else {
+        switchMode("login");
       }
 
-      router.push("/dashboard");
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Something went wrong. Try again.";
       if (mode === "login" && (errMsg.toLowerCase().includes("password") || errMsg.toLowerCase().includes("credentials") || errMsg.toLowerCase().includes("unauthorized"))) {
-        setError("Incorrect password. Please try again.");
-      } else if (mode === "register" && (errMsg.toLowerCase().includes("taken") || errMsg.toLowerCase().includes("exist") || errMsg.toLowerCase().includes("duplicate"))) {
-        setError("That username is taken. Please try again.");
+        setError("Invalid username or password. Please try again.");
+      } else if (mode === "register" && (errMsg.toLowerCase().includes("taken") || errMsg.toLowerCase().includes("exist") || errMsg.toLowerCase().includes("duplicate") ||
+        errMsg.toLowerCase().includes("internal server error"))
+      ) {
+        setUsernameError("Username is taken. Please choose another.");
       } else {
         setError(errMsg);
       }
@@ -387,6 +479,21 @@ export default function AuthCard() {
 
   return (
     <main className="relative flex h-screen w-full items-center justify-center overflow-hidden px-4">
+
+      {showSuccessPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs animate-in fade-in duration-200">
+          <Alert className="w-full max-w-sm border-[#FFE22E]/60 bg-[#14110c]/95 p-5 text-white shadow-2xl backdrop-blur-xl">
+            <CheckCircle2 className="size-5 text-[#FFE22E]" />
+            <AlertTitle className="text-base font-bold text-[#FFE22E]">
+              Registration Complete!
+            </AlertTitle>
+            <AlertDescription className="text-xs text-zinc-300">
+              Redirecting you to your CloThRACK dashboard...
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
+
       <Background animate={true} />
       <motion.div
         className="relative w-full max-w-md"
@@ -453,18 +560,31 @@ export default function AuthCard() {
                     placeholder="Username"
                     required
                     value={username}
-                    onChange={(e) => {setUsername(e.target.value); 
-                      if (error) setError(null);}}
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      if (error) setError(null);
+                      if (usernameError) setUsernameError(null);
+                    }}
                     onFocus={() => setIsUsernameFocused(true)}
-                    onBlur={() => setIsUsernameFocused(false)}
+                    onBlur={() => {
+                      setIsUsernameFocused(false);
+                      checkUsernameAvailability();
+                    }}
                     className={`${inputClass} pl-10`}
                   />
                 </div>
 
-                {!isLogin && isUsernameFocused && (
-                  <p className="text-[11px] text-zinc-400 px-1 -mt-2">
-                    Username must be unique.
-                  </p>
+                {!isLogin && (isUsernameFocused || usernameError) && (
+                  <div className="flex items-center justify-between gap-2 px-1 -mt-2 text-[11px]">
+                    <span className="text-zinc-400">
+                      {isUsernameFocused ? "Username must be unique." : ""}
+                    </span>
+                    {usernameError && (
+                      <span role="alert" className="text-right text-red-300">
+                        {usernameError}
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 <div className="relative">
@@ -477,8 +597,10 @@ export default function AuthCard() {
                     placeholder="Password"
                     required
                     value={password}
-                    onChange={(e) => {setPassword(e.target.value);
-                      if (error) setError(null);}}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
                     onFocus={() => setIsPasswordFocused(true)}
                     onBlur={() => setIsPasswordFocused(false)}
                     className={`${inputClass} pl-10 pr-12`}
@@ -512,8 +634,10 @@ export default function AuthCard() {
                       placeholder="Confirm Password"
                       required
                       value={confirm}
-                      onChange={(e) => {setConfirm(e.target.value);
-                        if (error) setError(null);}}
+                      onChange={(e) => {
+                        setConfirm(e.target.value);
+                        if (error) setError(null);
+                      }}
                       className={`${inputClass} pl-10 pr-12`}
                     />
                     <Button
@@ -538,8 +662,10 @@ export default function AuthCard() {
                       <Checkbox
                         id="terms"
                         checked={termsAccepted}
-                        onCheckedChange={(checked) => {setTermsAccepted(checked === true);
-                          if (error) setError(null);}}
+                        onCheckedChange={(checked) => {
+                          setTermsAccepted(checked === true);
+                          if (error) setError(null);
+                        }}
                         className={checkboxClass}
                       />
                       <span>
