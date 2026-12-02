@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { setTokens } from "@/lib/auth";
+import { setTokens, getUserRole, homeForRole } from "@/lib/auth";
 
 type Mode = "login" | "register";
 
@@ -446,11 +446,11 @@ export default function AuthCard() {
           setShowSuccessPopup(true);
           timers.current.push(
             setTimeout(() => {
-              router.push("/dashboard");
+              router.push(homeForRole(getUserRole()));
             }, 1500)
           );
         } else {
-          router.push("/dashboard");
+          router.push(homeForRole(getUserRole()));
         }
       } else if (mode === "login") {
         setLoginAttempts((prev) => prev + 1);

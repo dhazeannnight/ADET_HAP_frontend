@@ -50,3 +50,21 @@ export const clearTokens = (): void => {
 export const isAuthenticated = (): boolean => {
   return !!getAccessToken();
 };
+
+export const getUserRole = (): string | null => {
+  const token = getAccessToken();
+  if (!token) return null;
+  try {
+    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(b64));
+    return payload.role ? String(payload.role).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+export const homeForRole = (role: string | null): string => {
+  if (role === "manager" || role === "admin") return "/dashboard";
+  if (!role || role === "user") return "/store";
+  return "/staff"; // cashier, rack_supervisor, inventory_staff, etc.
+};

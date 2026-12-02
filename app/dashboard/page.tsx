@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { getAccessToken, clearTokens } from "@/lib/auth";
+import { getAccessToken, clearTokens, getUserRole, homeForRole } from "@/lib/auth";
 import { CONFIG } from "@/lib/config";
 import { DM_Sans, Plus_Jakarta_Sans } from "next/font/google";
 import {
@@ -319,9 +319,8 @@ function SearchableCombobox({
           }}
           placeholder={selectedOption ? selectedOption.label : placeholder}
           required={required && !value}
-          className={`w-full ${
-            selectedOption?.swatchHex && !open ? "pl-8" : "pl-3.5"
-          } pr-9 py-2 rounded-xl bg-white border border-[#D9CFC0] text-sm text-[#1F1A14] placeholder:text-[#7A6F64] focus:outline-none focus:border-[#2A9D8F]`}
+          className={`w-full ${selectedOption?.swatchHex && !open ? "pl-8" : "pl-3.5"
+            } pr-9 py-2 rounded-xl bg-white border border-[#D9CFC0] text-sm text-[#1F1A14] placeholder:text-[#7A6F64] focus:outline-none focus:border-[#2A9D8F]`}
         />
         <button
           type="button"
@@ -333,9 +332,8 @@ function SearchableCombobox({
           className="absolute right-2 p-1 text-[#6B6056] hover:text-[#1F1A14] cursor-pointer"
         >
           <ChevronDown
-            className={`w-4 h-4 transition-transform ${
-              open ? "rotate-180" : ""
-            }`}
+            className={`w-4 h-4 transition-transform ${open ? "rotate-180" : ""
+              }`}
           />
         </button>
       </div>
@@ -359,9 +357,8 @@ function SearchableCombobox({
                   setOpen(false);
                   setQuery("");
                 }}
-                className={`w-full px-3.5 py-2 text-left text-sm flex items-center justify-between gap-2 hover:bg-[#EFE7DB] cursor-pointer ${
-                  isSelected ? "bg-[#E3F3F0] font-semibold text-[#1F7A6F]" : ""
-                }`}
+                className={`w-full px-3.5 py-2 text-left text-sm flex items-center justify-between gap-2 hover:bg-[#EFE7DB] cursor-pointer ${isSelected ? "bg-[#E3F3F0] font-semibold text-[#1F7A6F]" : ""
+                  }`}
               >
                 <span className="flex items-center gap-2 truncate">
                   {opt.swatchHex && (
@@ -584,9 +581,8 @@ function getSupplierAddress(sup: Supplier): string {
 }
 
 function getEmployeeFullName(emp: Employee): string {
-  const combined = `${emp.employee_first_name || emp.first_name || ""} ${
-    emp.employee_last_name || emp.last_name || ""
-  }`.trim();
+  const combined = `${emp.employee_first_name || emp.first_name || ""} ${emp.employee_last_name || emp.last_name || ""
+    }`.trim();
   return (
     emp.employee_full_name ||
     emp.employee_name ||
@@ -640,7 +636,10 @@ const ROLE_OPTIONS = [
   "Manager",
   "Rack Supervisor",
   "Inventory Staff",
-  "Cashier / Sales Associate",
+  "Cashier",
+  "Sales Associate",
+  "Stock Clerk",
+  "Visual Merchandiser",
 ];
 
 const ORDER_STATUSES = [
@@ -798,11 +797,10 @@ function RefreshIconButton({
       onClick={onClick}
       title="Refresh data"
       aria-label="Refresh data"
-      className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-colors cursor-pointer shrink-0 ${
-        tone === "hero"
-          ? "bg-[#FFFFFF]/95 backdrop-blur-xs border-[#E6DDD0] hover:bg-[#FFFFFF] shadow-xs"
-          : "bg-[#FFFFFF] border-[#E6DDD0] hover:bg-[#FAF6F0]"
-      }`}
+      className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-colors cursor-pointer shrink-0 ${tone === "hero"
+        ? "bg-[#FFFFFF]/95 backdrop-blur-xs border-[#E6DDD0] hover:bg-[#FFFFFF] shadow-xs"
+        : "bg-[#FFFFFF] border-[#E6DDD0] hover:bg-[#FAF6F0]"
+        }`}
     >
       <RefreshCw
         className={`w-4 h-4 text-[#1F7A6F] ${loading ? "animate-spin" : ""}`}
@@ -1238,32 +1236,38 @@ export default function DashboardPage() {
   const handleLocalImageSelect = (
     e: React.ChangeEvent<HTMLInputElement>,
     onDataUrl: (dataUrl: string) => void,
-    folderHint: string
+    _folderHint: string
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setErrorBanner("Please select a valid image file (PNG, JPG, WEBP, SVG).");
-      return;
-    }
-
-    // Keep under ~1.5 MB so browser localStorage doesn't exceed quota
-    if (file.size > 1.5 * 1024 * 1024) {
-      setErrorBanner(
-        `Image is larger than 1.5 MB. For larger files, place it in public/${folderHint}/ and enter /${folderHint}/filename.png.`
-      );
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setErrorBanner("Please choose a PNG, JPG or WEBP image. For other types, use a link.");
       return;
     }
 
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
-        onDataUrl(reader.result);
-      }
+      if (typeof reader.result !== "string") return;
+      const img = new window.Image();
+      img.onload = () => {
+        const MAX = 800;
+        const scale = Math.min(1, MAX / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        onDataUrl(canvas.toDataURL("image/jpeg", 0.8));
+      };
+      img.onerror = () => setErrorBanner("Could not read that image. Try another file.");
+      img.src = reader.result;
     };
     reader.readAsDataURL(file);
-    e.target.value = "";
   };
 
   // Purchase Order CRUD Modal state
@@ -1377,7 +1381,7 @@ export default function DashboardPage() {
     const currentVid = videoRefs.current[activeVideoIndex];
     if (currentVid) {
       currentVid.currentTime = 0;
-      currentVid.play().catch(() => {});
+      currentVid.play().catch(() => { });
     }
 
     const cleanupTimer = setTimeout(() => {
@@ -1593,6 +1597,13 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
+    const role = getUserRole();
+    if (!getAccessToken()) router.push("/login");
+    else if (role !== "manager" && role !== "admin") router.push(homeForRole(role));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     loadAllData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1707,12 +1718,12 @@ export default function DashboardPage() {
       if (
         genderFilter !== "all" &&
         (prod.product_gender || "").toLowerCase() !==
-          genderFilter.toLowerCase()
+        genderFilter.toLowerCase()
       ) {
         return false;
       }
 
-            // a product matches if ANY of its variants matches (same rules as the badge)
+      // a product matches if ANY of its variants matches (same rules as the badge)
       const qtys = prodVariants.map((v) => getVariantQty(v));
 
       if (stockFilter === "in_stock" && !qtys.some((q) => q > 10)) return false;
@@ -1838,8 +1849,8 @@ export default function DashboardPage() {
         categoryFilter !== "all"
           ? categoryFilter
           : categories[0]
-          ? String(categories[0].category_id)
-          : "",
+            ? String(categories[0].category_id)
+            : "",
       product_name: "",
       product_brand: "",
       product_price: "",
@@ -1898,6 +1909,7 @@ export default function DashboardPage() {
       product_gender: productForm.product_gender,
       product_age_group: productForm.product_age_group,
       product_status: productForm.product_status,
+      product_image: productForm.product_image.trim() || null,
     };
 
     const chosenSupplier = productForm.supplier_id
@@ -1910,7 +1922,7 @@ export default function DashboardPage() {
 
     const payloadCandidates =
       chosenSupplier !== null ||
-      (editingProduct && getProductSupplierId(editingProduct))
+        (editingProduct && getProductSupplierId(editingProduct))
         ? [withSupplier, basePayload]
         : [basePayload];
 
@@ -2026,8 +2038,8 @@ export default function DashboardPage() {
       variant_stock_quantity: String(getVariantQty(variant)),
       variant_last_restock_date: variant.variant_last_restock_date
         ? new Date(variant.variant_last_restock_date)
-            .toISOString()
-            .split("T")[0]
+          .toISOString()
+          .split("T")[0]
         : new Date().toISOString().split("T")[0],
       variant_image: existingImg,
     });
@@ -2078,14 +2090,15 @@ export default function DashboardPage() {
           variant_stock_quantity: qty,
           variant_location: variantForm.variant_location.trim(),
           variant_status: derivedStatus,
+          variant_image: variantForm.variant_image.trim() || null,
         };
         const fullUpdatePayload: Record<string, unknown> = {
           ...baseUpdatePayload,
           ...(variantForm.variant_last_restock_date
             ? {
-                variant_last_restock_date:
-                  variantForm.variant_last_restock_date,
-              }
+              variant_last_restock_date:
+                variantForm.variant_last_restock_date,
+            }
             : {}),
         };
 
@@ -2106,6 +2119,7 @@ export default function DashboardPage() {
           variant_stock_quantity: qty,
           variant_location: variantForm.variant_location.trim(),
           variant_status: derivedStatus,
+          variant_image: variantForm.variant_image.trim() || null,
           variant_last_restock_date:
             variantForm.variant_last_restock_date ||
             new Date().toISOString().split("T")[0],
@@ -2543,11 +2557,11 @@ export default function DashboardPage() {
       const prodVariants = variantsByProduct.get(prodId) || [];
       const pickedVariant = orderForm.variant_id
         ? prodVariants.find(
-            (v) => String(getVariantId(v)) === orderForm.variant_id
-          )
+          (v) => String(getVariantId(v)) === orderForm.variant_id
+        )
         : prodVariants.length === 1
-        ? prodVariants[0]
-        : undefined;
+          ? prodVariants[0]
+          : undefined;
 
       const baseFields: Record<string, unknown> = {
         supplier_id: Number(orderForm.supplier_id),
@@ -2566,10 +2580,10 @@ export default function DashboardPage() {
         quantity: qty,
         ...(pickedVariant
           ? {
-              variant_id: getVariantId(pickedVariant),
-              size_id: pickedVariant.size_id,
-              color_id: pickedVariant.color_id,
-            }
+            variant_id: getVariantId(pickedVariant),
+            size_id: pickedVariant.size_id,
+            color_id: pickedVariant.color_id,
+          }
           : {}),
       };
 
@@ -2607,8 +2621,8 @@ export default function DashboardPage() {
             newQty <= 0
               ? "Out of Stock"
               : newQty <= 10
-              ? "Low Stock"
-              : "In Stock";
+                ? "Low Stock"
+                : "In Stock";
 
           const baseVariantPayload: Record<string, unknown> = {
             product_id: pickedVariant.product_id,
@@ -2745,9 +2759,9 @@ export default function DashboardPage() {
         ...basePayload,
         ...(supplierForm.contact_person.trim()
           ? {
-              supplier_contact_person: supplierForm.contact_person.trim(),
-              contact_person: supplierForm.contact_person.trim(),
-            }
+            supplier_contact_person: supplierForm.contact_person.trim(),
+            contact_person: supplierForm.contact_person.trim(),
+          }
           : {}),
       };
 
@@ -2886,7 +2900,7 @@ export default function DashboardPage() {
             : "/employee",
         ],
         editingEmployee ? ["PUT", "PATCH"] : ["POST"],
-        [prefixed, plain, withPosition],
+        [withPosition, prefixed, plain],
         "Could not save employee."
       );
 
@@ -2977,7 +2991,7 @@ export default function DashboardPage() {
       if (
         employeeStatusFilter !== "all" &&
         getEmployeeStatus(emp).toLowerCase() !==
-          employeeStatusFilter.toLowerCase()
+        employeeStatusFilter.toLowerCase()
       )
         return false;
       if (!q) return true;
@@ -3347,8 +3361,8 @@ export default function DashboardPage() {
             value: linkedUser
               ? `${linkedUser.username} (ID ${linkedUser.id})`
               : emp.user_id
-              ? `User #${emp.user_id}`
-              : "—",
+                ? `User #${emp.user_id}`
+                : "—",
           },
         ]}
         footer={
@@ -3394,7 +3408,7 @@ export default function DashboardPage() {
             );
             const fallbackProdImg = sampleProdWithImg
               ? sampleProdWithImg.product_image ||
-                customImages[`product-${sampleProdWithImg.product_id}`]
+              customImages[`product-${sampleProdWithImg.product_id}`]
               : "";
             const thumbImg = dedicatedCatImg || fallbackProdImg;
 
@@ -3498,7 +3512,7 @@ export default function DashboardPage() {
               customImages[`category-${cat.category_id}`] ||
               (sampleProd
                 ? sampleProd.product_image ||
-                  customImages[`product-${sampleProd.product_id}`]
+                customImages[`product-${sampleProd.product_id}`]
                 : "") ||
               "";
             return (
@@ -3624,11 +3638,10 @@ export default function DashboardPage() {
                     <button
                       key={tab.key}
                       onClick={() => setActiveTab(tab.key)}
-                      className={`px-3 xl:px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
-                        active
-                          ? "bg-[#238478] text-white shadow-xs"
-                          : "text-[#3D342B] hover:text-[#1F1A14] hover:bg-[#FFE22E]/25"
-                      }`}
+                      className={`px-3 xl:px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${active
+                        ? "bg-[#264653] text-white shadow-xs"
+                        : "text-[#3D342B] hover:text-[#1F1A14] hover:bg-[#FFE22E]/25"
+                        }`}
                     >
                       {tab.label}
                     </button>
@@ -3654,11 +3667,10 @@ export default function DashboardPage() {
                   <button
                     key={tab.key}
                     onClick={() => setActiveTab(tab.key)}
-                    className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-colors cursor-pointer ${
-                      active
-                        ? "bg-[#238478] text-white border-[#238478]"
-                        : "bg-[#F8F1E3]/95 text-[#3D342B] border-[#E8DCC4] hover:bg-[#FFE22E]/25 hover:text-[#1F1A14]"
-                    }`}
+                    className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-colors cursor-pointer ${active
+                      ? "bg-[#264653] text-white border-[#264653]"
+                      : "bg-[#F8F1E3]/95 text-[#3D342B] border-[#E8DCC4] hover:bg-[#FFE22E]/25 hover:text-[#1F1A14]"
+                      }`}
                   >
                     {tab.label}
                   </button>
@@ -3752,9 +3764,8 @@ export default function DashboardPage() {
                   return (
                     <div
                       key={vid.id}
-                      className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${
-                        isActive ? "opacity-100 z-10" : "opacity-0 z-0"
-                      }`}
+                      className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${isActive ? "opacity-100 z-10" : "opacity-0 z-0"
+                        }`}
                     >
                       {!isBroken && vid.src ? (
                         <>
@@ -4193,22 +4204,20 @@ export default function DashboardPage() {
                   <div className="inline-flex items-center bg-[#FFFFFF] border border-[#E6DDD0] rounded-full p-0.5">
                     <button
                       onClick={() => setCategoryViewMode("grid")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        categoryViewMode === "grid"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${categoryViewMode === "grid"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5" />
                       <span>Cards</span>
                     </button>
                     <button
                       onClick={() => setCategoryViewMode("table")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        categoryViewMode === "table"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${categoryViewMode === "table"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <List className="w-3.5 h-3.5" />
                       <span>Table</span>
@@ -4325,11 +4334,10 @@ export default function DashboardPage() {
                       <button
                         key={pill.key}
                         onClick={() => setStockFilter(pill.key)}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                          active
-                            ? "bg-[#238478] text-white"
-                            : "bg-[#FFFFFF] text-[#5A5047] border border-[#E6DDD0] hover:bg-[#FAF6F0]"
-                        }`}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${active
+                          ? "bg-[#238478] text-white"
+                          : "bg-[#FFFFFF] text-[#5A5047] border border-[#E6DDD0] hover:bg-[#FAF6F0]"
+                          }`}
                       >
                         {pill.label}
                       </button>
@@ -4340,11 +4348,10 @@ export default function DashboardPage() {
                     <button
                       onClick={() => setViewMode("grid")}
                       title="5-Column Product Cards"
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        viewMode === "grid"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${viewMode === "grid"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5" />
                       <span>Cards</span>
@@ -4352,11 +4359,10 @@ export default function DashboardPage() {
                     <button
                       onClick={() => setViewMode("table")}
                       title="Flat Rack Table View"
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        viewMode === "table"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${viewMode === "table"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <List className="w-3.5 h-3.5" />
                       <span>Table</span>
@@ -4367,18 +4373,18 @@ export default function DashboardPage() {
                     genderFilter !== "all" ||
                     stockFilter !== "all" ||
                     searchQuery.trim() !== "") && (
-                    <button
-                      onClick={() => {
-                        setCategoryFilter("all");
-                        setGenderFilter("all");
-                        setStockFilter("all");
-                        setSearchQuery("");
-                      }}
-                      className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer"
-                    >
-                      Reset Filters
-                    </button>
-                  )}
+                      <button
+                        onClick={() => {
+                          setCategoryFilter("all");
+                          setGenderFilter("all");
+                          setStockFilter("all");
+                          setSearchQuery("");
+                        }}
+                        className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
                 </div>
 
                 <div className="relative w-full xl:w-72">
@@ -4422,9 +4428,9 @@ export default function DashboardPage() {
                     );
                     const activeColorId =
                       selectedColorByProduct[prod.product_id] &&
-                      uniqueColorIds.includes(
-                        selectedColorByProduct[prod.product_id]
-                      )
+                        uniqueColorIds.includes(
+                          selectedColorByProduct[prod.product_id]
+                        )
                         ? selectedColorByProduct[prod.product_id]
                         : uniqueColorIds[0];
 
@@ -4443,9 +4449,9 @@ export default function DashboardPage() {
 
                     const activeSizeId =
                       selectedSizeByProduct[prod.product_id] &&
-                      availableSizeIds.includes(
-                        selectedSizeByProduct[prod.product_id]
-                      )
+                        availableSizeIds.includes(
+                          selectedSizeByProduct[prod.product_id]
+                        )
                         ? selectedSizeByProduct[prod.product_id]
                         : availableSizeIds[0];
 
@@ -4501,10 +4507,9 @@ export default function DashboardPage() {
                               openLightbox(
                                 displayImage,
                                 prod.product_name,
-                                `${categoryName}${
-                                  activeColorObj
-                                    ? ` · ${activeColorObj.color_name}`
-                                    : ""
+                                `${categoryName}${activeColorObj
+                                  ? ` · ${activeColorObj.color_name}`
+                                  : ""
                                 }`
                               )
                             }
@@ -4513,9 +4518,8 @@ export default function DashboardPage() {
                                 ? "Click photo to open full-screen zoom"
                                 : undefined
                             }
-                            className={`group relative aspect-[3/4] w-full flex items-center justify-center overflow-hidden border-b border-[#EFE8DC] ${
-                              displayImage ? "cursor-zoom-in" : ""
-                            }`}
+                            className={`group relative aspect-[4/5] w-full flex items-center justify-center overflow-hidden border-b border-[#EFE8DC] ${displayImage ? "cursor-zoom-in" : ""
+                              }`}
                             style={{
                               backgroundColor: displayImage
                                 ? "#F4F4F1"
@@ -4587,11 +4591,10 @@ export default function DashboardPage() {
                                         }))
                                       }
                                       title={cObj?.color_name || "Color"}
-                                      className={`w-3 h-3 rounded-full border transition-all cursor-pointer ${
-                                        isSelected
-                                          ? "ring-1 ring-offset-1.5 ring-[#2A9D8F] border-black/30 scale-105"
-                                          : "border-black/25 hover:scale-105"
-                                      }`}
+                                      className={`w-3 h-3 rounded-full border transition-all cursor-pointer ${isSelected
+                                        ? "ring-1 ring-offset-1.5 ring-[#2A9D8F] border-black/30 scale-105"
+                                        : "border-black/25 hover:scale-105"
+                                        }`}
                                       style={{ backgroundColor: hex }}
                                     />
                                   );
@@ -4655,7 +4658,7 @@ export default function DashboardPage() {
 
                             {/* Slightly Larger Price in Warm Terracotta */}
                             {hasPrice && (
-                              <p className="text-sm sm:text-[15px] font-extrabold text-[#1F7A6F] pt-0.5">
+                              <p className="text-sm sm:text-[15px] font-extrabold text-[#264653] pt-0.5">
                                 PHP{" "}
                                 {Number(prod.product_price).toLocaleString(
                                   "en-PH",
@@ -4720,11 +4723,10 @@ export default function DashboardPage() {
                                           [prod.product_id]: sId,
                                         }))
                                       }
-                                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer ${
-                                        isSelected
-                                          ? "bg-[#238478] text-white border-[#238478]"
-                                          : "bg-[#FAF6F0] text-[#5A5047] border-[#E6DDD0] hover:border-[#2A9D8F]"
-                                      }`}
+                                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer ${isSelected
+                                        ? "bg-[#238478] text-white border-[#238478]"
+                                        : "bg-[#FAF6F0] text-[#5A5047] border-[#E6DDD0] hover:border-[#2A9D8F]"
+                                        }`}
                                     >
                                       {resolveSizeLabel(sObj)}
                                     </button>
@@ -4752,6 +4754,16 @@ export default function DashboardPage() {
                                 </span>
 
                                 <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openAddVariantModal(prod.product_id)
+                                    }
+                                    title={`Add Another Size/Color Variant (${prodVariants.length} total)`}
+                                    className="p-1 rounded-full text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -4787,17 +4799,6 @@ export default function DashboardPage() {
                                   </button>
                                 </div>
                               </div>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openAddVariantModal(prod.product_id)
-                                }
-                                title="Add Another Size/Color Variant"
-                                className="w-full py-1 rounded-full text-[10px] font-semibold bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A] hover:bg-[#FDE68A] cursor-pointer"
-                              >
-                                + Add Variant ({prodVariants.length} total)
-                              </button>
                             </>
                           ) : (
                             <button
@@ -4812,9 +4813,6 @@ export default function DashboardPage() {
                           )}
                         </div>
 
-                        <div className="px-3 py-1.5 border-t border-[#EFE8DC] bg-[#FAF6F0]">
-                          <TimestampFooter record={prod} />
-                        </div>
                       </div>
                     );
                   })}
@@ -4850,8 +4848,8 @@ export default function DashboardPage() {
                         );
                         const priceText =
                           prod.product_price !== null &&
-                          prod.product_price !== undefined &&
-                          String(prod.product_price) !== ""
+                            prod.product_price !== undefined &&
+                            String(prod.product_price) !== ""
                             ? `₱${Number(prod.product_price).toLocaleString()}`
                             : "—";
                         const groupBorder =
@@ -4960,9 +4958,8 @@ export default function DashboardPage() {
                               onClick={() =>
                                 setViewTarget({ kind: "variant", item: v })
                               }
-                              className={`hover:bg-[#FAF6F0] cursor-pointer ${
-                                isFirst ? groupBorder : ""
-                              }`}
+                              className={`hover:bg-[#FAF6F0] cursor-pointer ${isFirst ? groupBorder : ""
+                                }`}
                             >
                               {isFirst && (
                                 <>
@@ -5148,22 +5145,20 @@ export default function DashboardPage() {
                   <div className="inline-flex items-center bg-[#FFFFFF] border border-[#E6DDD0] rounded-full p-0.5">
                     <button
                       onClick={() => setOrderViewMode("grid")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        orderViewMode === "grid"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${orderViewMode === "grid"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5" />
                       <span>Cards</span>
                     </button>
                     <button
                       onClick={() => setOrderViewMode("table")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        orderViewMode === "table"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${orderViewMode === "table"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <List className="w-3.5 h-3.5" />
                       <span>Table</span>
@@ -5411,22 +5406,20 @@ export default function DashboardPage() {
                   <div className="inline-flex items-center bg-[#FFFFFF] border border-[#E6DDD0] rounded-full p-0.5">
                     <button
                       onClick={() => setSupplierViewMode("grid")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        supplierViewMode === "grid"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${supplierViewMode === "grid"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5" />
                       <span>Cards</span>
                     </button>
                     <button
                       onClick={() => setSupplierViewMode("table")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        supplierViewMode === "table"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${supplierViewMode === "table"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <List className="w-3.5 h-3.5" />
                       <span>Table</span>
@@ -5475,16 +5468,16 @@ export default function DashboardPage() {
                 </div>
                 {(supplierSearch.trim() !== "" ||
                   supplierLocation !== "all") && (
-                  <button
-                    onClick={() => {
-                      setSupplierSearch("");
-                      setSupplierLocation("all");
-                    }}
-                    className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer self-start sm:self-auto"
-                  >
-                    Reset Filters
-                  </button>
-                )}
+                    <button
+                      onClick={() => {
+                        setSupplierSearch("");
+                        setSupplierLocation("all");
+                      }}
+                      className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer self-start sm:self-auto"
+                    >
+                      Reset Filters
+                    </button>
+                  )}
               </div>
 
               {suppliers.length === 0 ? (
@@ -5666,22 +5659,20 @@ export default function DashboardPage() {
                   <div className="inline-flex items-center bg-[#FFFFFF] border border-[#E6DDD0] rounded-full p-0.5">
                     <button
                       onClick={() => setEmployeeViewMode("grid")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        employeeViewMode === "grid"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${employeeViewMode === "grid"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5" />
                       <span>Cards</span>
                     </button>
                     <button
                       onClick={() => setEmployeeViewMode("table")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                        employeeViewMode === "table"
-                          ? "bg-[#0C0A07] text-white font-semibold"
-                          : "text-[#6B6056] hover:text-[#1F1A14]"
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${employeeViewMode === "table"
+                        ? "bg-[#0C0A07] text-white font-semibold"
+                        : "text-[#6B6056] hover:text-[#1F1A14]"
+                        }`}
                     >
                       <List className="w-3.5 h-3.5" />
                       <span>Table</span>
@@ -5740,11 +5731,10 @@ export default function DashboardPage() {
                     <button
                       key={pill.key}
                       onClick={() => setEmployeeStatusFilter(pill.key)}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                        employeeStatusFilter === pill.key
-                          ? "bg-[#238478] text-white"
-                          : "bg-[#FFFFFF] text-[#5A5047] border border-[#E6DDD0] hover:bg-[#FAF6F0]"
-                      }`}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${employeeStatusFilter === pill.key
+                        ? "bg-[#238478] text-white"
+                        : "bg-[#FFFFFF] text-[#5A5047] border border-[#E6DDD0] hover:bg-[#FAF6F0]"
+                        }`}
                     >
                       {pill.label}
                     </button>
@@ -5753,17 +5743,17 @@ export default function DashboardPage() {
                   {(employeeSearch.trim() !== "" ||
                     employeeRoleFilter !== "all" ||
                     employeeStatusFilter !== "all") && (
-                    <button
-                      onClick={() => {
-                        setEmployeeSearch("");
-                        setEmployeeRoleFilter("all");
-                        setEmployeeStatusFilter("all");
-                      }}
-                      className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer"
-                    >
-                      Reset Filters
-                    </button>
-                  )}
+                      <button
+                        onClick={() => {
+                          setEmployeeSearch("");
+                          setEmployeeRoleFilter("all");
+                          setEmployeeStatusFilter("all");
+                        }}
+                        className="px-3 py-1.5 rounded-full text-xs font-medium text-[#C4532F] bg-[#FDE8E4] hover:bg-[#FAD6CF] cursor-pointer"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
                 </div>
               </div>
 
@@ -6266,22 +6256,20 @@ export default function DashboardPage() {
                     <button
                       type="button"
                       onClick={() => setProductImageMode("path")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        productImageMode === "path"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${productImageMode === "path"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Path / URL
                     </button>
                     <button
                       type="button"
                       onClick={() => setProductImageMode("file")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        productImageMode === "file"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${productImageMode === "file"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Upload File
                     </button>
@@ -6404,8 +6392,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingProduct
-                    ? "Update Product"
-                    : "Create Product"}
+                      ? "Update Product"
+                      : "Create Product"}
                 </button>
               </div>
             </form>
@@ -6479,22 +6467,20 @@ export default function DashboardPage() {
                     <button
                       type="button"
                       onClick={() => setCategoryImageMode("path")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        categoryImageMode === "path"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${categoryImageMode === "path"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Path / URL
                     </button>
                     <button
                       type="button"
                       onClick={() => setCategoryImageMode("file")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        categoryImageMode === "file"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${categoryImageMode === "file"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Upload File
                     </button>
@@ -6620,8 +6606,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingCategory
-                    ? "Update Category"
-                    : "Create Category"}
+                      ? "Update Category"
+                      : "Create Category"}
                 </button>
               </div>
             </form>
@@ -6754,22 +6740,20 @@ export default function DashboardPage() {
                     <button
                       type="button"
                       onClick={() => setVariantImageMode("path")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        variantImageMode === "path"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${variantImageMode === "path"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Path / URL
                     </button>
                     <button
                       type="button"
                       onClick={() => setVariantImageMode("file")}
-                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                        variantImageMode === "file"
-                          ? "bg-[#238478] text-white"
-                          : "text-[#5A5047] hover:text-[#1F1A14]"
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${variantImageMode === "file"
+                        ? "bg-[#238478] text-white"
+                        : "text-[#5A5047] hover:text-[#1F1A14]"
+                        }`}
                     >
                       Upload File
                     </button>
@@ -6900,8 +6884,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingVariant
-                    ? "Save Changes"
-                    : "Map Variant"}
+                      ? "Save Changes"
+                      : "Map Variant"}
                 </button>
               </div>
             </form>
@@ -6934,11 +6918,10 @@ export default function DashboardPage() {
             {/* Inline Confirmation / Error Banner Inside Modal */}
             {attrFeedback && (
               <div
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-between border ${
-                  attrFeedback.type === "success"
-                    ? "bg-[#E3F3F0] text-[#1F7A6F] border-[#BFE3DE]"
-                    : "bg-[#FDE8E4] text-[#B42318] border-[#F5C6BD]"
-                }`}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-between border ${attrFeedback.type === "success"
+                  ? "bg-[#E3F3F0] text-[#1F7A6F] border-[#BFE3DE]"
+                  : "bg-[#FDE8E4] text-[#B42318] border-[#F5C6BD]"
+                  }`}
               >
                 <span>{attrFeedback.text}</span>
                 <button
@@ -7144,16 +7127,15 @@ export default function DashboardPage() {
             label: "Price",
             value: inspectProduct.product_price
               ? `₱${Number(inspectProduct.product_price).toLocaleString("en-PH", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}`
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}`
               : "—",
           },
           {
             label: "Type / Gender",
-            value: `${inspectProduct.product_type || "—"} · ${
-              inspectProduct.product_gender || "—"
-            } · ${inspectProduct.product_age_group || "—"}`,
+            value: `${inspectProduct.product_type || "—"} · ${inspectProduct.product_gender || "—"
+              } · ${inspectProduct.product_age_group || "—"}`,
           },
           { label: "Status", value: inspectProduct.product_status || "Active" },
           {
@@ -7480,8 +7462,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingOrder
-                    ? "Update Request"
-                    : "Create Request"}
+                      ? "Update Request"
+                      : "Create Request"}
                 </button>
               </div>
             </form>
@@ -7616,8 +7598,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingSupplier
-                    ? "Update Supplier"
-                    : "Save Supplier"}
+                      ? "Update Supplier"
+                      : "Save Supplier"}
                 </button>
               </div>
             </form>
@@ -7810,8 +7792,8 @@ export default function DashboardPage() {
                   {submitting
                     ? "Saving..."
                     : editingEmployee
-                    ? "Update Employee"
-                    : "Save Employee"}
+                      ? "Update Employee"
+                      : "Save Employee"}
                 </button>
               </div>
             </form>
