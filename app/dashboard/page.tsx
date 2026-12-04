@@ -54,9 +54,51 @@ type TabKey =
   | "overview"
   | "categories"
   | "products"
+  | "requests"
   | "orders"
   | "suppliers"
   | "employees";
+
+/* ⚠️ staff restock requests (staff -> manager). Change these if your controller uses other paths:
+   GET   /restock_request        all requests from every staff member
+   PATCH /restock_request/:id    { status, manager_note }  (PUT is tried too) */
+const RESTOCK_REQUEST_PATH = "/restock_request";
+const REQ_STATUSES = ["Pending", "Approved", "Declined", "Ordered"] as const;
+type ReqStatus = (typeof REQ_STATUSES)[number];
+const REQ_STYLE: Record<ReqStatus, string> = {
+  Pending: "bg-[#FEF3C7] text-[#92400E]",
+  Approved: "bg-[#E3F3F0] text-[#1F7A6F]",
+  Declined: "bg-[#FDE8E8] text-[#B42318]",
+  Ordered: "bg-[#E0ECFF] text-[#1D4ED8]",
+};
+
+interface StaffRequest {
+  request_id: number;
+  variant_id: number;
+  quantity_requested: number;
+  note?: string | null;
+  status?: string | null;
+  manager_note?: string | null;
+  created_at?: string | null;
+  /* who sent it: the server may send an id, a name, or both */
+  user_id?: number | string | null;
+  staff_id?: number | string | null;
+  requester_id?: number | string | null;
+  requested_by?: number | string | null;
+  staff_name?: string | null;
+  requester_name?: string | null;
+  requested_by_name?: string | null;
+  employee_name?: string | null;
+  username?: string | null;
+  /* the manager who approved / declined it */
+  handled_by?: number | string | null;
+  approved_by?: number | string | null;
+  manager_id?: number | string | null;
+  handled_by_name?: string | null;
+  approved_by_name?: string | null;
+  manager_name?: string | null;
+  handled_at?: string | null;
+}
 
 interface Timestamped {
   created_at?: string | null;
@@ -1070,6 +1112,25 @@ export default function DashboardPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [users, setUsers] = useState<UserAccount[]>([]);
 
+  // Staff restock requests (approval queue)
+  const [staffRequests, setStaffRequests] = useState<StaffRequest[]>([]);
+  const [reqError, setReqError] = useState<string | null>(null);
+  const [reqFilter, setReqFilter] = useState<"all" | ReqStatus>("all");
+  const [reqSearch, setReqSearch] = useState("");
+  const [reqBusyId, setReqBusyId] = useState<number | null>(null);
+  const [declineFor, setDeclineFor] = useState<number | null>(null);
+  const [declineNote, setDeclineNote] = useState("");
+  // stopgap: who handled each request in THIS browser, used only when the server doesn't send it back
+  const [reqHandlers, setReqHandlers] = useState<Record<number, string>>({});
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("clothrack_request_handlers");
+      if (raw) setReqHandlers(JSON.parse(raw));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   // Local image & custom color hex overrides
   const [customImages, setCustomImages] = useState<Record<string, string>>({});
   const [customColorHexMap, setCustomColorHexMap] = useState<
@@ -1538,6 +1599,33 @@ export default function DashboardPage() {
     }
   };
 
+  const loadStaffRequests = async () => {
+    try {
+      const res = await fetch(`${API_BASE}${RESTOCK_REQUEST_PATH}`, { headers: authHeaders() });
+      if (!res.ok) {
+        let msg = "Could not load staff requests.";
+        try {
+          const j = await res.json();
+          if (typeof j?.message === "string") msg = j.message;
+        } catch {
+          /* no message */
+        }
+        setReqError(
+          res.status === 404
+            ? `The server has no request list yet (GET ${RESTOCK_REQUEST_PATH}).`
+            : msg
+        );
+        setStaffRequests([]);
+        return;
+      }
+      const data = await res.json();
+      setStaffRequests(Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : []);
+      setReqError(null);
+    } catch {
+      setReqError("Could not reach the server to load staff requests.");
+    }
+  };
+
   const loadAllData = async () => {
     const token = getAccessToken();
     if (!token) {
@@ -1593,6 +1681,7 @@ export default function DashboardPage() {
       if (singularUsers.length > 0) finalUsers = singularUsers;
     }
     setUsers(finalUsers);
+    await loadStaffRequests();
     setLoading(false);
   };
 
@@ -3068,6 +3157,188 @@ export default function DashboardPage() {
     }, 0);
   }, [products, variantsByProduct]);
 
+  // ================= STAFF RESTOCK REQUESTS (APPROVAL QUEUE) =================
+  const reqStatusOf = (r: StaffRequest): ReqStatus =>
+    REQ_STATUSES.find((x) => x.toLowerCase() === String(r.status ?? "").trim().toLowerCase()) ?? "Pending";
+
+  const pendingReqCount = useMemo(
+    () => staffRequests.filter((r) => reqStatusOf(r) === "Pending").length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [staffRequests]
+  );
+
+  const variantById = useMemo(() => {
+    const map = new Map<number, ProductVariant>();
+    variants.forEach((v) => {
+      const id = getVariantId(v);
+      if (id !== undefined) map.set(id, v);
+    });
+    return map;
+  }, [variants]);
+
+  /* who sent it: use the name the server sends, else look the id up in users / employees */
+  const requesterOf = (r: StaffRequest): { name: string; role: string } => {
+    const rawId = r.user_id ?? r.staff_id ?? r.requester_id ?? r.requested_by;
+    const idNum = rawId !== undefined && rawId !== null && rawId !== "" ? Number(rawId) : NaN;
+    const direct =
+      r.staff_name || r.requester_name || r.requested_by_name || r.employee_name || r.username ||
+      (typeof r.requested_by === "string" && Number.isNaN(Number(r.requested_by)) ? r.requested_by : "");
+    const user = Number.isNaN(idNum) ? undefined : users.find((u) => u.id === idNum);
+    const emp = Number.isNaN(idNum) ? undefined : employees.find((e) => e.user_id === idNum);
+    const empName = emp
+      ? [emp.employee_first_name ?? emp.first_name, emp.employee_last_name ?? emp.last_name].filter(Boolean).join(" ") ||
+        emp.employee_name || emp.employee_full_name || ""
+      : "";
+    return {
+      name: direct || empName || user?.username || (Number.isNaN(idNum) ? "Unknown staff" : `Staff #${idNum}`),
+      role: emp?.employee_role || emp?.role || emp?.position || emp?.employee_position || user?.role || "Staff",
+    };
+  };
+
+  /* the logged-in manager, read from the login token (used when approving / declining) */
+  const currentManager = (): { id: number | null; name: string; employeeId: number | null } => {
+    let payload: Record<string, unknown> | null = null;
+    try {
+      const part = (getAccessToken() ?? "").split(".")[1];
+      if (part) {
+        const bin = atob(part.replace(/-/g, "+").replace(/_/g, "/"));
+        payload = JSON.parse(
+          decodeURIComponent(Array.from(bin).map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0")).join(""))
+        );
+      }
+    } catch {
+      payload = null;
+    }
+    const rawId = payload?.sub ?? payload?.id ?? payload?.user_id ?? payload?.userId;
+    const idNum = rawId !== undefined && rawId !== null && rawId !== "" ? Number(rawId) : NaN;
+    const id = Number.isNaN(idNum) ? null : idNum;
+    const emp = id === null ? undefined : employees.find((e) => e.user_id === id);
+    const user = id === null ? undefined : users.find((u) => u.id === id);
+    const tokenName = typeof payload?.username === "string" ? payload.username : "";
+    return {
+      id,
+      name: (emp ? getEmployeeFullName(emp) : "") || user?.username || tokenName || "Manager",
+      employeeId: emp ? emp.employee_id : null,
+    };
+  };
+
+  /* who approved / declined it: the server's answer first, then a lookup, then this browser's note */
+  const handledByOf = (r: StaffRequest): string => {
+    const direct =
+      r.handled_by_name || r.approved_by_name || r.manager_name ||
+      (typeof r.handled_by === "string" && Number.isNaN(Number(r.handled_by)) ? r.handled_by : "");
+    if (direct) return direct;
+    const rawId = r.handled_by ?? r.approved_by ?? r.manager_id;
+    const id = rawId !== undefined && rawId !== null && rawId !== "" ? Number(rawId) : NaN;
+    if (!Number.isNaN(id)) {
+      const emp = employees.find((e) => e.user_id === id);
+      if (emp) return getEmployeeFullName(emp);
+      const u = users.find((x) => x.id === id);
+      if (u) return u.username;
+    }
+    return reqHandlers[r.request_id] || "";
+  };
+
+  const requestRows = useMemo(() => {
+    const q = reqSearch.trim().toLowerCase();
+    const rank: Record<ReqStatus, number> = { Pending: 0, Approved: 1, Ordered: 2, Declined: 3 };
+    return staffRequests
+      .map((r) => {
+        const variant = variantById.get(r.variant_id);
+        const prod = variant ? products.find((p) => p.product_id === variant.product_id) : undefined;
+        const color = variant ? colorMap.get(variant.color_id) : undefined;
+        const size = variant ? sizeMap.get(variant.size_id) : undefined;
+        const who = requesterOf(r);
+        return { r, variant, prod, color, size, who, status: reqStatusOf(r) };
+      })
+      .filter((x) => reqFilter === "all" || x.status === reqFilter)
+      .filter((x) => {
+        if (!q) return true;
+        const hay = `${x.prod?.product_name ?? ""} ${x.prod?.product_brand ?? ""} ${x.color?.color_name ?? ""} ${x.who.name} ${x.r.note ?? ""}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort(
+        (a, b) =>
+          rank[a.status] - rank[b.status] ||
+          new Date(b.r.created_at ?? 0).getTime() - new Date(a.r.created_at ?? 0).getTime()
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffRequests, variantById, products, colorMap, sizeMap, users, employees, reqFilter, reqSearch]);
+
+  const updateRequest = async (r: StaffRequest, status: ReqStatus, managerNote?: string) => {
+    setReqBusyId(r.request_id);
+    const note = managerNote?.trim() || null;
+    const me = currentManager();
+    try {
+      await apiMutation(
+        [`${RESTOCK_REQUEST_PATH}/${r.request_id}`],
+        ["PATCH", "PUT"],
+        [
+          ...(me.id !== null ? [{ status, manager_note: note, handled_by: me.id }] : []),
+          { status, manager_note: note },
+          { status },
+        ],
+        "Could not update the request."
+      );
+      if (status !== "Pending") {
+        setReqHandlers((prev) => {
+          const next = { ...prev, [r.request_id]: me.name };
+          try {
+            localStorage.setItem("clothrack_request_handlers", JSON.stringify(next));
+          } catch {
+            /* ignore */
+          }
+          return next;
+        });
+      }
+      setStaffRequests((prev) =>
+        prev.map((x) =>
+          x.request_id === r.request_id ? { ...x, status, manager_note: note ?? x.manager_note ?? null } : x
+        )
+      );
+      setDeclineFor(null);
+      setDeclineNote("");
+      showToast(`Request ${status.toLowerCase()}.`);
+      loadStaffRequests();
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : "Could not update the request.");
+    } finally {
+      setReqBusyId(null);
+    }
+  };
+
+  /* approved request -> pre-filled purchase order with the quantity staff asked for */
+  const createOrderFromRequest = (r: StaffRequest, prod: Product, variant: ProductVariant) => {
+    const me = currentManager();
+    openRestockForProduct(prod, variant);
+    setOrderForm((prev) => ({
+      ...prev,
+      quantity: String(r.quantity_requested ?? ""),
+      // "Handled by" = the manager creating this order (blank if they have no employee record, never someone else)
+      employee_id: me.employeeId !== null ? String(me.employeeId) : "",
+    }));
+  };
+
+  /* Purchase Orders and Staff Requests share one navbar tab */
+  const orderSwitch = (
+    <div className="mb-5 inline-flex items-center rounded-full border border-[#E6DDD0] bg-white p-0.5">
+      {([["orders", "Purchase Orders"], ["requests", "Staff Requests"]] as const).map(([key, label]) => (
+        <button
+          key={key}
+          onClick={() => setActiveTab(key)}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium cursor-pointer ${activeTab === key ? "bg-[#264653] text-white" : "text-[#6B6056] hover:text-[#1F1A14]"}`}
+        >
+          {label}
+          {key === "requests" && pendingReqCount > 0 && (
+            <span className="grid h-4 min-w-4 place-items-center rounded-full bg-[#E76F51] px-1 text-[10px] font-bold text-white">
+              {pendingReqCount}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+
   const leftTabs: { key: TabKey; label: string }[] = [
     { key: "overview", label: "Overview" },
     { key: "categories", label: "Categories" },
@@ -3633,7 +3904,7 @@ export default function DashboardPage() {
               {/* All tabs in one pill, centered (same button styling across all tabs) */}
               <nav className="hidden lg:flex justify-self-center items-center bg-[#F8F1E3]/95 backdrop-blur-md border border-[#E8DCC4] rounded-full p-1 shadow-xs">
                 {[...leftTabs, ...rightTabs].map((tab) => {
-                  const active = activeTab === tab.key;
+                  const active = activeTab === tab.key || (tab.key === "orders" && activeTab === "requests");
                   return (
                     <button
                       key={tab.key}
@@ -3644,6 +3915,11 @@ export default function DashboardPage() {
                         }`}
                     >
                       {tab.label}
+                      {tab.key === "orders" && pendingReqCount > 0 && (
+                        <span className="ml-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full bg-[#E76F51] px-1 text-[10px] font-bold text-white">
+                          {pendingReqCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -3662,7 +3938,7 @@ export default function DashboardPage() {
             {/* Tablet/Mobile tabs (all six, scrollable) */}
             <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto px-4 pb-2.5">
               {[...leftTabs, ...rightTabs].map((tab) => {
-                const active = activeTab === tab.key;
+                const active = activeTab === tab.key || (tab.key === "orders" && activeTab === "requests");
                 return (
                   <button
                     key={tab.key}
@@ -3673,6 +3949,11 @@ export default function DashboardPage() {
                       }`}
                   >
                     {tab.label}
+                    {tab.key === "orders" && pendingReqCount > 0 && (
+                        <span className="ml-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full bg-[#E76F51] px-1 text-[10px] font-bold text-white">
+                          {pendingReqCount}
+                        </span>
+                      )}
                   </button>
                 );
               })}
@@ -5131,6 +5412,7 @@ export default function DashboardPage() {
           {/* ================= PURCHASE ORDERS TAB (RESTOCK REQUESTS · CARDS / TABLE TOGGLE) ================= */}
           {activeTab === "orders" && (
             <section className="rounded-3xl">
+              {orderSwitch}
               <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
                 <div>
                   <h1 className="text-2xl font-bold text-[#1F1A14]">
@@ -5385,6 +5667,250 @@ export default function DashboardPage() {
                     );
                   })}
                 </div>
+              )}
+            </section>
+          )}
+
+          {/* ================= STAFF REQUESTS TAB (APPROVAL QUEUE) ================= */}
+          {activeTab === "requests" && (
+            <section className="rounded-3xl">
+              {orderSwitch}
+              <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+                <div>
+                  <h1 className="text-2xl font-bold text-[#1F1A14]">Staff Requests</h1>
+                  <p className="cr-desc text-sm text-[#6B6056] mt-0.5">
+                    Restock requests from your floor staff. Approve or decline them, then turn approved ones into a purchase order.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8A7F70]" />
+                    <input
+                      value={reqSearch}
+                      onChange={(e) => setReqSearch(e.target.value)}
+                      placeholder="Search item, staff or note"
+                      className="w-56 rounded-full border border-[#E6DDD0] bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-[#238478]"
+                    />
+                  </div>
+                  <button
+                    onClick={() => loadStaffRequests()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-[#E6DDD0] bg-white text-sm font-medium text-[#3D342B] hover:bg-[#FBF7EE] cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* status filter */}
+              <div className="flex flex-wrap gap-2 mb-5">
+                {(["all", ...REQ_STATUSES] as const).map((st) => {
+                  const count = st === "all" ? staffRequests.length : staffRequests.filter((r) => reqStatusOf(r) === st).length;
+                  const on = reqFilter === st;
+                  return (
+                    <button
+                      key={st}
+                      onClick={() => setReqFilter(st)}
+                      className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${on ? "bg-[#264653] border-[#264653] text-white" : "bg-white border-[#E6DDD0] text-[#3D342B] hover:bg-[#FBF7EE]"}`}
+                    >
+                      {st === "all" ? "All" : st} · {count}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {reqError && (
+                <div className="mb-4 rounded-xl border border-[#F5C6BD] bg-[#FDE8E4] px-4 py-3 text-sm text-[#B42318]">{reqError}</div>
+              )}
+
+              {!reqError && requestRows.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#D9CFBB] bg-white/60 px-6 py-14 text-center">
+                  <p className="font-semibold">{staffRequests.length === 0 ? "No staff requests yet" : "Nothing matches that filter"}</p>
+                  <p className="mt-1 text-sm text-[#5C5246]">
+                    {staffRequests.length === 0
+                      ? "When staff tap \u201CRequest restock\u201D on an item, it will show up here for approval."
+                      : "Try another status or clear the search."}
+                  </p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {requestRows.map(({ r, variant, prod, color, size, who, status }) => {
+                    const qty = variant ? getVariantQty(variant) : null;
+                    const stock = qty === null ? null : qty <= 0 ? "out" : qty <= 10 ? "low" : "in";
+                    const photo =
+                      variant?.variant_image ||
+                      (variant ? customImages[`variant-${variant.product_id}-${variant.color_id}`] : "") ||
+                      prod?.product_image ||
+                      (prod ? customImages[`product-${prod.product_id}`] : "") ||
+                      "";
+                    const handledBy = status !== "Pending" ? handledByOf(r) : "";
+                    const busy = reqBusyId === r.request_id;
+                    const declining = declineFor === r.request_id;
+                    return (
+                      <li key={r.request_id} className="rounded-2xl border border-[#EADFCB] bg-white p-4 sm:p-5">
+                        <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+                          {/* item */}
+                          <div className="flex min-w-0 flex-1 gap-4">
+                            <div className="relative h-24 w-[72px] shrink-0 overflow-hidden rounded-lg bg-[#F1EADB]">
+                              {photo ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={photo} alt={prod?.product_name ?? "Item"} className="absolute inset-0 h-full w-full object-cover object-top" />
+                              ) : (
+                                <div className="absolute inset-0 grid place-items-center text-[#B8AD97]">
+                                  <ImageIcon className="h-5 w-5" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-[15px] font-semibold leading-snug">{prod?.product_name ?? `Variant #${r.variant_id}`}</h3>
+                                <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${REQ_STYLE[status]}`}>{status}</span>
+                              </div>
+                              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5C5246]">
+                                {prod?.product_brand && <span>{prod.product_brand}</span>}
+                                {color && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: resolveSwatchHex(color) }} />
+                                    {color.color_name}
+                                  </span>
+                                )}
+                                {size && <span>· {size.size_name ?? `Size #${size.size_id}`}</span>}
+                                {variant && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <MapPin className="h-3 w-3 text-[#264653]" /> {getVariantLoc(variant)}
+                                  </span>
+                                )}
+                              </p>
+                              {qty !== null && (
+                                <p className="text-xs text-[#5C5246]">
+                                  On the racks now: <span className="font-semibold text-[#1F1A14]">{qty} pcs</span>{" "}
+                                  <span className={`ml-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${stock === "out" ? "bg-[#FDE8E8] text-[#B42318]" : stock === "low" ? "bg-[#FEF3C7] text-[#92400E]" : "bg-[#E3F3F0] text-[#1F7A6F]"}`}>
+                                    {stock === "out" ? "Out of stock" : stock === "low" ? "Low stock" : "In stock"}
+                                  </span>
+                                </p>
+                              )}
+                              {r.note && <p className="text-sm text-[#3D342B]">&ldquo;{r.note}&rdquo;</p>}
+                              {r.manager_note && (
+                                <p className="rounded-xl bg-[#FBF7EE] px-3 py-1.5 text-xs text-[#5C5246]">
+                                  <span className="font-semibold text-[#264653]">Your note:</span> {r.manager_note}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* quantity + who */}
+                          <div className="flex shrink-0 gap-6 lg:w-[300px] lg:justify-between">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8A7F70]">Requested</p>
+                              <p className="mt-0.5 text-2xl font-extrabold text-[#264653]">+{r.quantity_requested}</p>
+                              <p className="text-xs text-[#8A7F70]">pcs</p>
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8A7F70]">Requested by</p>
+                              <div className="mt-1 flex items-center gap-2">
+                                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#264653] text-xs font-bold text-white">
+                                  {who.name.trim().charAt(0).toUpperCase() || "?"}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-semibold">{who.name}</p>
+                                  <p className="truncate text-xs text-[#8A7F70]">{who.role}</p>
+                                </div>
+                              </div>
+                              <p className="mt-1 text-xs text-[#8A7F70]">{formatDateTime(r.created_at)}</p>
+                              {handledBy && (
+                                <div className="mt-2.5">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8A7F70]">Handled by</p>
+                                  <p className="truncate text-sm font-semibold">{handledBy}</p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* actions */}
+                          <div className="flex shrink-0 flex-wrap items-center gap-2 lg:w-[170px] lg:flex-col lg:items-stretch">
+                            {status === "Pending" && (
+                              <>
+                                <button
+                                  disabled={busy}
+                                  onClick={() => updateRequest(r, "Approved")}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#238478] px-4 py-2 text-sm font-medium text-white hover:bg-[#1C6B61] cursor-pointer disabled:opacity-50"
+                                >
+                                  <Check className="h-4 w-4" /> Approve
+                                </button>
+                                <button
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setDeclineFor(declining ? null : r.request_id);
+                                    setDeclineNote("");
+                                  }}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#F0C9C0] bg-[#FDECE8] px-4 py-2 text-sm font-medium text-[#C2410C] cursor-pointer disabled:opacity-50"
+                                >
+                                  <X className="h-4 w-4" /> Decline
+                                </button>
+                              </>
+                            )}
+                            {status === "Approved" && (
+                              <>
+                                {prod && variant && (
+                                  <button
+                                    disabled={busy}
+                                    onClick={() => createOrderFromRequest(r, prod, variant)}
+                                    className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#238478] px-4 py-2 text-sm font-medium text-white hover:bg-[#1C6B61] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <PackagePlus className="h-4 w-4" /> Create order
+                                  </button>
+                                )}
+                                <button
+                                  disabled={busy}
+                                  onClick={() => updateRequest(r, "Ordered")}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#E6DDD0] bg-white px-4 py-2 text-sm font-medium text-[#3D342B] hover:bg-[#FBF7EE] cursor-pointer disabled:opacity-50"
+                                >
+                                  <Truck className="h-4 w-4" /> Mark ordered
+                                </button>
+                              </>
+                            )}
+                            {(status === "Declined" || status === "Ordered") && (
+                              <button
+                                disabled={busy}
+                                onClick={() => updateRequest(r, "Pending")}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#E6DDD0] bg-white px-4 py-2 text-sm font-medium text-[#3D342B] hover:bg-[#FBF7EE] cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-4 w-4" /> Reopen
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {declining && (
+                          <div className="mt-4 flex flex-col gap-2 border-t border-[#EFE8DC] pt-4 sm:flex-row sm:items-center">
+                            <input
+                              autoFocus
+                              value={declineNote}
+                              onChange={(e) => setDeclineNote(e.target.value)}
+                              placeholder="Reason for declining (optional, staff will see it)"
+                              className="flex-1 rounded-full border border-[#E6DDD0] bg-white px-4 py-2 text-sm outline-none focus:border-[#C2410C]"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                disabled={busy}
+                                onClick={() => updateRequest(r, "Declined", declineNote)}
+                                className="rounded-full bg-[#C2410C] px-4 py-2 text-sm font-medium text-white cursor-pointer disabled:opacity-50"
+                              >
+                                Confirm decline
+                              </button>
+                              <button
+                                onClick={() => setDeclineFor(null)}
+                                className="rounded-full border border-[#E6DDD0] bg-white px-4 py-2 text-sm font-medium text-[#3D342B] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </section>
           )}

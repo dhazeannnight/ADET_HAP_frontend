@@ -3,7 +3,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DM_Sans, Plus_Jakarta_Sans } from "next/font/google";
-import { Search, MapPin, LogOut, SlidersHorizontal, ImageOff, X, ChevronDown, Heart } from "lucide-react";
+import {
+  Search, MapPin, LogOut, SlidersHorizontal, ImageOff, X, ChevronDown, Heart, Trash2,
+  ArrowUpDown, ArrowRight, ArrowLeft, Check, Pencil, Home, Package,
+} from "lucide-react";
 import { getAccessToken, getUserRole, homeForRole, clearTokens } from "@/lib/auth";
 import { CONFIG } from "@/lib/config";
 
@@ -43,10 +46,12 @@ interface Variant {
   variant_image?: string | null;
 }
 
+interface Favorite { favorite_id: number; product_id: number; variant_id: number }
+
 /* ---------- navbar tabs ---------- */
 type Audience = "all" | "men" | "women" | "teens" | "kids" | "babies";
 const AUDIENCES: { key: Audience; label: string }[] = [
-  { key: "all", label: "All" },
+  { key: "all", label: "Everyone" },
   { key: "men", label: "Men" },
   { key: "women", label: "Women" },
   { key: "teens", label: "Teens" },
@@ -85,6 +90,23 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "newest", label: "Newest first" },
   { key: "oldest", label: "Oldest first" },
 ];
+
+/* saved-items sort */
+type SavedSortKey = "recent" | "oldest" | "name-asc" | "name-desc" | "price-asc" | "price-desc";
+const SAVED_SORT_OPTIONS: { key: SavedSortKey; label: string }[] = [
+  { key: "recent", label: "Recently saved" },
+  { key: "oldest", label: "Oldest saved" },
+  { key: "name-asc", label: "Name, A to Z" },
+  { key: "name-desc", label: "Name, Z to A" },
+  { key: "price-asc", label: "Price, low to high" },
+  { key: "price-desc", label: "Price, high to low" },
+];
+
+/* product card photo shape: lower the second number (or use "aspect-square") to make cards shorter */
+const CARD_PHOTO = "aspect-[9/10]";
+
+/* saved list columns (desktop): checkbox | photo | item | price | availability */
+const SAVED_COLS = "sm:grid-cols-[24px_104px_minmax(0,1fr)_112px_124px]";
 
 const priceOrNull = (p: Product): number | null => {
   const n = Number(p.product_price);
@@ -180,6 +202,177 @@ function Checklist({
   );
 }
 
+/* generic click-outside dropdown */
+function Dropdown({
+  button, children, align = "right", buttonClass,
+}: {
+  button: (open: boolean) => React.ReactNode;
+  children: (close: () => void) => React.ReactNode;
+  align?: "left" | "right";
+  buttonClass?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={buttonClass ?? "flex items-center gap-2 rounded-full border border-[#D9CFBB] bg-white px-4 py-2 text-sm text-[#1F1A14] cursor-pointer hover:bg-[#FBF7EE]"}
+      >
+        {button(open)}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className={`absolute z-30 mt-2 min-w-[210px] overflow-hidden rounded-xl border border-[#E8DFCF] bg-white py-1 shadow-lg ${align === "right" ? "right-0" : "left-0"}`}
+        >
+          {children(() => setOpen(false))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* sort button: up/down arrows icon + "Sort by", with a check on the active option */
+function SortMenu<K extends string>({
+  value, options, onChange,
+}: { value: K; options: { key: K; label: string }[]; onChange: (k: K) => void }) {
+  return (
+    <Dropdown
+      button={() => (
+        <>
+          <ArrowUpDown className="h-4 w-4 text-[#264653]" />
+          <span>Sort by</span>
+        </>
+      )}
+    >
+      {(close) =>
+        options.map((o) => {
+          const on = o.key === value;
+          return (
+            <button
+              key={o.key}
+              type="button"
+              role="menuitemradio"
+              aria-checked={on}
+              onClick={() => { onChange(o.key); close(); }}
+              className={`flex w-full items-center justify-between gap-4 px-4 py-2.5 text-left text-sm cursor-pointer hover:bg-[#FBF7EE] ${on ? "font-semibold text-[#264653]" : "text-[#3D342B]"}`}
+            >
+              {o.label}
+              {on && <Check className="h-4 w-4" />}
+            </button>
+          );
+        })
+      }
+    </Dropdown>
+  );
+}
+
+/* swipe a row to the left to reveal Delete (touch or mouse drag) */
+function SwipeRow({
+  children, onDelete, disabled,
+}: { children: React.ReactNode; onDelete: () => void; disabled?: boolean }) {
+  const W = 92;
+  const [x, setX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const xRef = useRef(0);
+  const start = useRef<{ x: number; y: number; base: number } | null>(null);
+  const swiped = useRef(false);
+
+  const move = (v: number) => { xRef.current = v; setX(v); };
+
+  useEffect(() => { if (disabled) move(0); }, [disabled]);
+
+  return (
+    <div className="relative overflow-hidden rounded-2xl border border-[#EADFCB] bg-[#C2410C]">
+      <button
+        type="button"
+        onClick={onDelete}
+        tabIndex={x < 0 ? 0 : -1}
+        aria-label="Delete saved item"
+        className="absolute inset-y-0 right-0 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-white cursor-pointer"
+        style={{ width: W }}
+      >
+        <Trash2 className="h-5 w-5" />
+        Delete
+      </button>
+      <div
+        className="relative bg-white"
+        style={{
+          transform: `translateX(${x}px)`,
+          transition: dragging ? "none" : "transform 0.2s ease",
+          touchAction: "pan-y",
+        }}
+        onPointerDown={(e) => {
+          if (disabled) return;
+          swiped.current = false;
+          start.current = { x: e.clientX, y: e.clientY, base: xRef.current };
+        }}
+        onPointerMove={(e) => {
+          const s = start.current;
+          if (!s) return;
+          const dx = e.clientX - s.x;
+          const dy = e.clientY - s.y;
+          if (!swiped.current) {
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+              swiped.current = true;
+              setDragging(true);
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            } else return;
+          }
+          move(Math.max(-W, Math.min(0, s.base + dx)));
+        }}
+        onPointerUp={(e) => {
+          if (!start.current) return;
+          start.current = null;
+          if (swiped.current) {
+            setDragging(false);
+            move(xRef.current < -W / 2 ? -W : 0);
+            try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+          }
+        }}
+        onPointerCancel={() => {
+          start.current = null;
+          setDragging(false);
+          move(xRef.current < -W / 2 ? -W : 0);
+        }}
+        onClickCapture={(e) => {
+          if (swiped.current) {
+            e.stopPropagation();
+            e.preventDefault();
+            swiped.current = false;
+          } else if (xRef.current < 0) {
+            /* tapping an opened row just closes it */
+            e.stopPropagation();
+            e.preventDefault();
+            move(0);
+          }
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function StorePage() {
   const router = useRouter();
 
@@ -211,6 +404,15 @@ export default function StorePage() {
   const [maxPrice, setMaxPrice] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [pickedColor, setPickedColor] = useState<Record<number, number>>({});
+  const [pickedSize, setPickedSize] = useState<Record<number, number>>({});
+
+  /* saved items (hearts) */
+  const [favorites, setFavorites] = useState<Favorite[]>([]);
+  const [view, setView] = useState<"browse" | "saved">("browse");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [savedSort, setSavedSort] = useState<SavedSortKey>("recent");
+  const [editMode, setEditMode] = useState(false);
+  const [selectedFavs, setSelectedFavs] = useState<Set<number>>(new Set());
 
   /* hero video */
   const [activeVideo, setActiveVideo] = useState(0);
@@ -223,8 +425,13 @@ export default function StorePage() {
     setReduceMotion(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   }, []);
 
+  const brokenRef = useRef<Record<number, boolean>>({});
+  brokenRef.current = brokenVideos;
+
+  /* play the active clip from the start. Also re-runs when the hero comes back
+     (browse view remounts the <video> tags), which used to leave it frozen. */
   useEffect(() => {
-    if (reduceMotion) return;
+    if (reduceMotion || view !== "browse") return;
     switching.current = false;
     const cur = videoRefs.current[activeVideo];
     if (cur) {
@@ -237,12 +444,36 @@ export default function StorePage() {
       });
     }, 1050);
     return () => clearTimeout(t);
-  }, [activeVideo, reduceMotion]);
+  }, [activeVideo, reduceMotion, view]);
 
+  /* safety net: if the browser ever pauses/ends the active clip, kick it again so the loop never stops */
+  useEffect(() => {
+    if (reduceMotion || view !== "browse") return;
+    const t = setInterval(() => {
+      const el = videoRefs.current[activeVideo];
+      if (!el || document.hidden) return;
+      if (el.ended) nextVideo();
+      else if (el.paused) el.play().catch(() => {});
+    }, 1500);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideo, reduceMotion, view]);
+
+  /* go to the next clip that actually loaded; wraps around forever. If only one clip works, replay it. */
   const nextVideo = () => {
     if (switching.current) return;
+    let n = activeVideo;
+    for (let s = 1; s <= STORE_VIDEOS.length; s++) {
+      const c = (activeVideo + s) % STORE_VIDEOS.length;
+      if (!brokenRef.current[c]) { n = c; break; }
+    }
+    if (n === activeVideo) {
+      const el = videoRefs.current[activeVideo];
+      if (el) { el.currentTime = 0; el.play().catch(() => {}); }
+      return;
+    }
     switching.current = true;
-    setActiveVideo((i) => (i + 1) % STORE_VIDEOS.length);
+    setActiveVideo(n);
   };
 
   /* ---- guard: only customers (role "user") belong here ---- */
@@ -281,18 +512,20 @@ export default function StorePage() {
 
     (async () => {
       try {
-        const [cat, prod, size, color, vari] = await Promise.all([
+        const [cat, prod, size, color, vari, favs] = await Promise.all([
           get<Category>("/category"),
           get<Product>("/product"),
           get<SizeItem>("/sizes"),
           get<ColorItem>("/color"),
           get<Variant>("/product_variant"),
+          get<Favorite>("/favorite").catch(() => [] as Favorite[]),
         ]);
         setCategories(cat);
         setProducts(prod);
         setSizes(size);
         setColors(color);
         setVariants(vari);
+        setFavorites(favs);
       } catch {
         setError("We couldn't load the racks right now. Please refresh and try again.");
       } finally {
@@ -300,6 +533,14 @@ export default function StorePage() {
       }
     })();
   }, [router]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 3200);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const favByVariant = useMemo(() => new Map(favorites.map((f) => [f.variant_id, f])), [favorites]);
 
   /* ---- lookups ---- */
   const colorMap = useMemo(() => new Map(colors.map((c) => [c.color_id, c])), [colors]);
@@ -311,6 +552,18 @@ export default function StorePage() {
     variants.forEach((v) => m.set(v.product_id, [...(m.get(v.product_id) ?? []), v]));
     return m;
   }, [variants]);
+
+  /* best available photo for a product (any color) */
+  const productPhoto = (p: Product): string => {
+    const pv = variantsByProduct.get(p.product_id) ?? [];
+    return (
+      pv.find((v) => v.variant_image)?.variant_image ||
+      p.product_image ||
+      customImages[`product-${p.product_id}`] ||
+      pv.map((v) => customImages[`variant-${p.product_id}-${v.color_id}`]).find(Boolean) ||
+      ""
+    );
+  };
 
   const hexFor = (c?: ColorItem): string => {
     if (!c) return "#C8BFA8";
@@ -331,6 +584,19 @@ export default function StorePage() {
     [products]
   );
   const inTab = useMemo(() => shown.filter((p) => inAudience(p, audience)), [shown, audience]);
+
+  /* category cards under the hero */
+  const categoryCards = useMemo(
+    () =>
+      categories.map((c) => {
+        const list = shown.filter((p) => p.category_id === c.category_id);
+        const photoOwner = list.find((p) => productPhoto(p));
+        const photo = customImages[`category-${c.category_id}`] || (photoOwner ? productPhoto(photoOwner) : "");
+        return { c, count: list.length, photo };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categories, shown, variantsByProduct, customImages]
+  );
 
   /* ---- filter options ---- */
   const catOptions: Opt[] = useMemo(() => {
@@ -419,7 +685,15 @@ export default function StorePage() {
 
   const pickAudience = (a: Audience) => {
     setAudience(a);
-    scrollToProducts();
+    setView("browse");
+    setTimeout(scrollToProducts, 60);
+  };
+
+  /* home icon: show every audience again and go back to the top */
+  const goHome = () => {
+    setAudience("all");
+    setView("browse");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const jumpToCategory = (id: number) => {
@@ -433,8 +707,8 @@ export default function StorePage() {
     router.push("/login");
   };
 
-  const activeLabel = AUDIENCES.find((a) => a.key === audience)?.label ?? "All";
-  const rackCount = new Set(variants.map((v) => v.variant_location).filter(Boolean)).size;
+  const activeLabel = AUDIENCES.find((a) => a.key === audience)?.label ?? "Everyone";
+  const listHeading = audience === "all" ? "Everything on the racks" : activeLabel;
 
   /* ---- one product card ---- */
   const renderCard = (p: Product) => {
@@ -444,10 +718,13 @@ export default function StorePage() {
     const picked = pickedColor[p.product_id];
     const activeColorId = picked !== undefined && colorList.includes(picked) ? picked : firstMatch?.color_id;
     const forColor = pv.filter((v) => v.color_id === activeColorId);
-    const total = forColor.reduce((s, v) => s + qtyOf(v), 0);
-    const status = availOf(total);
-    const stocked = forColor.find((v) => qtyOf(v) > 0) ?? forColor[0];
-    const shelf = stocked?.variant_location || "Ask a staff member";
+    const selected =
+      forColor.find((v) => v.size_id === pickedSize[p.product_id]) ??
+      forColor.find((v) => qtyOf(v) > 0) ??
+      forColor[0];
+    const status = availOf(selected ? qtyOf(selected) : 0);
+    const shelf = selected?.variant_location || "Ask a staff member";
+    const saved = selected?.variant_id !== undefined && favByVariant.has(selected.variant_id);
     const image =
       forColor.find((v) => v.variant_image)?.variant_image ||
       customImages[`variant-${p.product_id}-${activeColorId}`] ||
@@ -458,7 +735,7 @@ export default function StorePage() {
     return (
       <article key={p.product_id} className="bg-white rounded-2xl border border-[#EADFCB] overflow-hidden flex flex-col">
         {/* photo fills the whole top of the card, no padding or bands */}
-        <div className="relative aspect-[4/5] bg-[#F1EADB]">
+        <div className={`relative ${CARD_PHOTO} bg-[#F1EADB]`}>
           {image ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={image} alt={p.product_name} className="absolute inset-0 h-full w-full object-cover object-top" />
@@ -470,6 +747,16 @@ export default function StorePage() {
           <span className="absolute left-2.5 top-2.5 rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-medium text-[#3D342B]">
             {catMap.get(p.category_id)?.category_name ?? "Item"}
           </span>
+          <button
+            type="button"
+            aria-pressed={saved}
+            aria-label={saved ? "Remove this color and size from saved items" : "Save this color and size"}
+            title={saved ? "Remove this color and size from saved items" : "Save this color and size"}
+            onClick={() => toggleHeart(p, selected?.variant_id ?? null)}
+            className="absolute right-2.5 top-2.5 grid h-9 w-9 place-items-center rounded-full bg-white/90 shadow-sm cursor-pointer hover:bg-white"
+          >
+            <Heart className={`h-[18px] w-[18px] ${saved ? "fill-[#E76F51] text-[#E76F51]" : "text-[#264653]"}`} />
+          </button>
         </div>
 
         <div className="p-3.5 flex flex-col gap-2 flex-1">
@@ -502,15 +789,23 @@ export default function StorePage() {
 
           {forColor.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
-              {forColor.map((v) => (
-                <span
-                  key={`${v.size_id}-${v.color_id}-${v.variant_id ?? ""}`}
-                  title={`${qtyOf(v)} available`}
-                  className={`rounded-full border px-2.5 py-0.5 text-xs ${qtyOf(v) > 0 ? "border-[#264653]/30 text-[#264653]" : "border-[#E5DCCB] text-[#B8AD97] line-through"}`}
-                >
-                  {sizeMap.get(v.size_id)?.size_name ?? `Size ${v.size_id}`}
-                </span>
-              ))}
+              {forColor.map((v) => {
+                const on = v.variant_id === selected?.variant_id;
+                const isSaved = v.variant_id !== undefined && favByVariant.has(v.variant_id);
+                return (
+                  <button
+                    key={`${v.size_id}-${v.color_id}-${v.variant_id ?? ""}`}
+                    type="button"
+                    aria-pressed={on}
+                    title={`${qtyOf(v)} available${isSaved ? ", saved" : ""}`}
+                    onClick={() => setPickedSize((m) => ({ ...m, [p.product_id]: v.size_id }))}
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs cursor-pointer ${on ? "bg-[#264653] border-[#264653] text-white" : qtyOf(v) > 0 ? "border-[#264653]/30 text-[#264653]" : "border-[#E5DCCB] text-[#B8AD97] line-through"}`}
+                  >
+                    {sizeMap.get(v.size_id)?.size_name ?? `Size ${v.size_id}`}
+                    {isSaved && <Heart className="ml-1 h-2.5 w-2.5 fill-[#E76F51] text-[#E76F51]" />}
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -530,9 +825,269 @@ export default function StorePage() {
     );
   };
 
+  /* ---- saved items: talk to the backend ---- */
+  const api = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${getAccessToken()}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (res.status === 401) {
+      clearTokens();
+      router.push("/login");
+      throw new Error("Session expired");
+    }
+    if (!res.ok) {
+      let msg = "Request failed";
+      try {
+        const j = await res.json();
+        if (typeof j?.message === "string") msg = j.message;
+      } catch {
+        /* no message */
+      }
+      throw new Error(msg);
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  };
+
+  const refreshFavorites = async () => {
+    try {
+      const data = await api("GET", "/favorite");
+      setFavorites(Array.isArray(data) ? data : []);
+    } catch {
+      /* keep what we have */
+    }
+  };
+
+  const toggleHeart = async (p: Product, variantId: number | null) => {
+    if (variantId === null) {
+      setNotice("This item isn't on the racks yet, so it can't be saved.");
+      return;
+    }
+    const existing = favByVariant.get(variantId);
+    try {
+      if (existing) {
+        setFavorites((fs) => fs.filter((f) => f.favorite_id !== existing.favorite_id));
+        await api("DELETE", `/favorite/${existing.favorite_id}`);
+      } else {
+        const saved = await api("POST", "/favorite", { product_id: p.product_id, variant_id: variantId });
+        if (saved) setFavorites((fs) => [saved, ...fs.filter((f) => f.variant_id !== variantId)]);
+      }
+    } catch {
+      setNotice("We couldn't update your saved items. Please try again.");
+      refreshFavorites();
+    }
+  };
+
+  const changeFavVariant = async (f: Favorite, variantId: number) => {
+    setFavorites((fs) => fs.map((x) => (x.favorite_id === f.favorite_id ? { ...x, variant_id: variantId } : x)));
+    try {
+      await api("PUT", `/favorite/${f.favorite_id}`, { variant_id: variantId });
+    } catch (e) {
+      setNotice(
+        e instanceof Error && e.message !== "Request failed"
+          ? e.message
+          : "We couldn't change that. Please try again."
+      );
+      refreshFavorites();
+    }
+  };
+
+  const removeFav = async (f: Favorite) => {
+    setFavorites((fs) => fs.filter((x) => x.favorite_id !== f.favorite_id));
+    try {
+      await api("DELETE", `/favorite/${f.favorite_id}`);
+    } catch {
+      setNotice("We couldn't remove that. Please try again.");
+      refreshFavorites();
+    }
+  };
+
+  const imageFor = (p: Product, colorId: number | undefined, list: Variant[]) =>
+    list.find((v) => v.variant_image)?.variant_image ||
+    customImages[`variant-${p.product_id}-${colorId}`] ||
+    p.product_image ||
+    customImages[`product-${p.product_id}`] ||
+    "";
+
+  const exitEdit = () => {
+    setEditMode(false);
+    setSelectedFavs(new Set());
+  };
+
+  useEffect(() => {
+    if (view !== "saved") exitEdit();
+  }, [view]);
+
+  const removeMany = async (ids: number[]) => {
+    if (ids.length === 0) return;
+    const gone = new Set(ids);
+    setFavorites((fs) => fs.filter((f) => !gone.has(f.favorite_id)));
+    setSelectedFavs(new Set());
+    try {
+      await Promise.all(ids.map((id) => api("DELETE", `/favorite/${id}`)));
+    } catch {
+      setNotice("We couldn't remove some items. Please try again.");
+      refreshFavorites();
+    }
+  };
+
+  const savedItems = useMemo(
+    () =>
+      favorites
+        .map((f) => ({ f, p: shown.find((x) => x.product_id === f.product_id) }))
+        .filter((x): x is { f: Favorite; p: Product } => Boolean(x.p)),
+    [favorites, shown]
+  );
+
+  const sortedSaved = useMemo(() => {
+    const list = [...savedItems];
+    const byPrice = (dir: 1 | -1) => (a: { p: Product }, b: { p: Product }) => {
+      const x = priceOrNull(a.p);
+      const y = priceOrNull(b.p);
+      if (x === null && y === null) return 0;
+      if (x === null) return 1;
+      if (y === null) return -1;
+      return (x - y) * dir;
+    };
+    switch (savedSort) {
+      case "oldest": return list.sort((a, b) => a.f.favorite_id - b.f.favorite_id);
+      case "name-asc": return list.sort((a, b) => a.p.product_name.localeCompare(b.p.product_name));
+      case "name-desc": return list.sort((a, b) => b.p.product_name.localeCompare(a.p.product_name));
+      case "price-asc": return list.sort(byPrice(1));
+      case "price-desc": return list.sort(byPrice(-1));
+      default: return list.sort((a, b) => b.f.favorite_id - a.f.favorite_id);
+    }
+  }, [savedItems, savedSort]);
+
+  const allSelected = sortedSaved.length > 0 && sortedSaved.every(({ f }) => selectedFavs.has(f.favorite_id));
+  const toggleAll = () =>
+    setSelectedFavs(allSelected ? new Set() : new Set(sortedSaved.map(({ f }) => f.favorite_id)));
+
+  /* checked items + their total price */
+  const selectedItems = useMemo(
+    () => sortedSaved.filter(({ f }) => selectedFavs.has(f.favorite_id)),
+    [sortedSaved, selectedFavs]
+  );
+  const selectedTotal = useMemo(
+    () => selectedItems.reduce((sum, { p }) => sum + (priceOrNull(p) ?? 0), 0),
+    [selectedItems]
+  );
+  const unpricedCount = selectedItems.filter(({ p }) => priceOrNull(p) === null).length;
+
+  /* one saved item as a list row */
+  const renderSaved = (f: Favorite, p: Product) => {
+    const pv = variantsByProduct.get(p.product_id) ?? [];
+    const current = pv.find((v) => v.variant_id === f.variant_id) ?? pv[0];
+    const colorList = Array.from(new Set(pv.map((v) => v.color_id)));
+    const forColor = pv.filter((v) => v.color_id === current?.color_id);
+    const status = availOf(current ? qtyOf(current) : 0);
+    const image = imageFor(p, current?.color_id, forColor);
+    const checked = selectedFavs.has(f.favorite_id);
+    const pickColor = (cid: number) => {
+      const opts = pv.filter((v) => v.color_id === cid);
+      const next = opts.find((v) => qtyOf(v) > 0) ?? opts[0];
+      if (next?.variant_id !== undefined) changeFavVariant(f, next.variant_id);
+    };
+
+    return (
+      <SwipeRow key={f.favorite_id} disabled={editMode} onDelete={() => removeFav(f)}>
+        <div className={`grid grid-cols-[24px_88px_minmax(0,1fr)] ${SAVED_COLS} items-start gap-x-4 gap-y-3 p-3 sm:p-4`}>
+          {/* checkbox: pick this item to include it in the total */}
+          <input
+            type="checkbox"
+            aria-label={`Select ${p.product_name}`}
+            checked={checked}
+            onChange={() => setSelectedFavs((s) => toggle(s, f.favorite_id))}
+            className="h-5 w-5 self-center cursor-pointer accent-[#264653]"
+          />
+
+          {/* photo */}
+          <div className="relative h-28 w-[88px] sm:h-32 sm:w-full sm:max-w-[104px] overflow-hidden rounded-lg bg-[#F1EADB]">
+            {image ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={image} alt={p.product_name} draggable={false} className="absolute inset-0 h-full w-full object-cover object-top" />
+            ) : (
+              <div className="absolute inset-0 grid place-items-center text-[#B8AD97]">
+                <ImageOff className="h-6 w-6" />
+              </div>
+            )}
+          </div>
+
+          {/* item: name, id, color, size */}
+          <div className="min-w-0 space-y-1.5">
+            <h3 className="text-[15px] font-semibold leading-snug">{p.product_name}</h3>
+            <p className="text-xs text-[#5C5246]">
+              <span className="font-semibold text-[#1F1A14]">Product ID:</span> {p.product_id}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#5C5246]">
+              <span className="font-semibold text-[#1F1A14]">Color:</span>
+              {colorList.map((cid) => {
+                const c = colorMap.get(cid);
+                const on = cid === current?.color_id;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    title={c?.color_name}
+                    aria-label={c?.color_name}
+                    aria-pressed={on}
+                    onClick={() => pickColor(cid)}
+                    className={`h-5 w-5 rounded-full border border-black/10 cursor-pointer ${on ? "ring-2 ring-offset-2 ring-[#264653]" : ""}`}
+                    style={{ backgroundColor: hexFor(c) }}
+                  />
+                );
+              })}
+              <span className="ml-1">{colorMap.get(current?.color_id as number)?.color_name}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#5C5246]">
+              <span className="font-semibold text-[#1F1A14]">Size:</span>
+              {forColor.map((v) => {
+                const on = v.variant_id === current?.variant_id;
+                return (
+                  <button
+                    key={`${v.size_id}-${v.variant_id ?? ""}`}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => v.variant_id !== undefined && changeFavVariant(f, v.variant_id)}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs cursor-pointer ${on ? "bg-[#264653] border-[#264653] text-white" : qtyOf(v) > 0 ? "border-[#264653]/30 text-[#264653]" : "border-[#E5DCCB] text-[#B8AD97] line-through"}`}
+                  >
+                    {sizeMap.get(v.size_id)?.size_name ?? `Size ${v.size_id}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* price */}
+          <div className="col-start-3 sm:col-start-auto">
+            <p className={`${jakarta.className} text-base font-extrabold text-[#1F1A14]`}>{peso(p.product_price)}</p>
+            <p className="text-xs text-[#8A7F70]">{[p.product_brand, p.product_gender].filter(Boolean).join(", ")}</p>
+          </div>
+
+          {/* availability + shelf */}
+          <div className="col-start-3 sm:col-start-auto flex flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-col sm:items-start">
+            <span className={`w-fit rounded-full px-2.5 py-0.5 text-xs font-semibold ${AVAIL_STYLE[status]}`}>
+              {pv.length === 0 ? "Not on the racks" : AVAIL_LABEL[status]}
+            </span>
+            {current?.variant_location && (
+              <span className="flex items-center gap-1 text-xs text-[#3D342B]">
+                <MapPin className="h-3.5 w-3.5 text-[#264653]" />
+                {current.variant_location}
+              </span>
+            )}
+          </div>
+        </div>
+      </SwipeRow>
+    );
+  };
+
   /* ---- page ---- */
   return (
-    <div className={`${dmSans.className} min-h-screen bg-[#FBF7EE] text-[#1F1A14]`}>
+    <div className={`${dmSans.className} flex min-h-screen flex-col bg-[#FBF7EE] text-[#1F1A14]`}>
       {/* navbar */}
       <header className="sticky top-0 z-40 bg-[#FFFDF5]/85 backdrop-blur-xl border-b border-[#EDE3CC]">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-8 flex flex-wrap items-center justify-between gap-x-4 min-h-16">
@@ -553,16 +1108,24 @@ export default function StorePage() {
           <nav aria-label="Shop by" className="order-last lg:order-none w-full lg:w-auto flex items-center gap-1 overflow-x-auto pb-2 lg:pb-0">
             {AUDIENCES.map((a) => {
               const on = audience === a.key;
+              const isHome = a.key === "all";
               return (
+                <React.Fragment key={a.key}>
                 <button
-                  key={a.key}
                   type="button"
                   aria-current={on ? "page" : undefined}
-                  onClick={() => pickAudience(a.key)}
-                  className={`shrink-0 rounded-full px-4 py-1.5 text-sm font-medium cursor-pointer transition-colors ${on ? "bg-[#264653] text-white" : "text-[#3D342B] hover:bg-[#264653]/10"}`}
+                  aria-label={isHome ? "Home" : undefined}
+                  title={isHome ? "Home" : undefined}
+                  onClick={() => {
+                    if (isHome) goHome();
+                    else pickAudience(a.key);
+                  }}
+                  className={`shrink-0 rounded-full ${isHome ? "grid h-9 w-9 place-items-center" : "px-4 py-1.5"} text-sm font-medium cursor-pointer transition-colors ${on ? "bg-[#264653] text-white" : "text-[#3D342B] hover:bg-[#264653]/10"}`}
                 >
-                  {a.label}
+                  {isHome ? <Home className="h-[18px] w-[18px]" /> : a.label}
                 </button>
+                {isHome && <span aria-hidden className="mx-2 h-5 w-px shrink-0 bg-[#D9CFBB]" />}
+                </React.Fragment>
               );
             })}
           </nav>
@@ -570,12 +1133,20 @@ export default function StorePage() {
           <div className="flex items-center gap-2 py-3">
             <button
               type="button"
-              disabled
-              title="Saved items (coming soon)"
-              aria-label="Saved items"
-              className="relative grid h-9 w-9 place-items-center rounded-full border border-[#E8DCC4] text-[#8A7F70] cursor-not-allowed"
+              onClick={() => {
+                setView("saved");
+                window.scrollTo({ top: 0 });
+              }}
+              title="Saved items"
+              aria-label={`Saved items (${favorites.length})`}
+              className={`relative grid h-9 w-9 place-items-center rounded-full border cursor-pointer ${view === "saved" ? "border-[#264653] bg-[#264653] text-white" : "border-[#E8DCC4] text-[#264653] hover:bg-[#264653]/10"}`}
             >
               <Heart className="h-[18px] w-[18px]" />
+              {favorites.length > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[#E76F51] px-1 text-[10px] font-bold text-white">
+                  {favorites.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -588,6 +1159,10 @@ export default function StorePage() {
         </div>
       </header>
 
+      {/* page content grows so the footer always sits at the bottom */}
+      <div className="flex-1">
+      {view === "browse" && (
+      <>
       {/* hero: fills the screen under the navbar */}
       <section className="relative isolate w-full min-h-[calc(100svh-6.5rem)] lg:min-h-[calc(100svh-4rem)] bg-[#0F181C] flex">
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
@@ -617,8 +1192,9 @@ export default function StorePage() {
                       if (isActive) nextVideo();
                     }}
                     onError={() => {
+                      brokenRef.current = { ...brokenRef.current, [idx]: true };
                       setBrokenVideos((prev) => ({ ...prev, [idx]: true }));
-                      if (isActive && Object.keys(brokenVideos).length < STORE_VIDEOS.length - 1) nextVideo();
+                      if (isActive) nextVideo();
                     }}
                     className="h-full w-full object-cover opacity-45 contrast-[1.08] saturate-[1.05]"
                   />
@@ -630,38 +1206,71 @@ export default function StorePage() {
           <div className="absolute inset-0 z-20 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(10,20,24,0.86)_100%)]" />
         </div>
 
-        <div className="relative z-30 mx-auto w-full max-w-[1440px] px-4 sm:px-8 py-12 sm:py-16 flex flex-col justify-end">
-          <h1 className={`${jakarta.className} max-w-3xl text-4xl sm:text-6xl font-extrabold leading-[1.05] text-white`}>
-            See what&rsquo;s on our racks before you come in
-          </h1>
-          <p className="mt-5 max-w-xl text-base sm:text-lg text-white/85">
-            Browse by who it&rsquo;s for, check what&rsquo;s in stock, and note the shelf. Everything here is in our store.
-          </p>
-          {!loading && !error && (
-            <p className="mt-3 text-sm text-white/65">
-              {shown.length} {shown.length === 1 ? "style" : "styles"} across {rackCount} {rackCount === 1 ? "rack" : "racks"} and shelves right now.
-            </p>
-          )}
+        {/* headline + intro sit top-left, the button sits bottom-right */}
+        <div className="relative z-30 mx-auto w-full max-w-[1440px] px-4 sm:px-8 py-10 sm:py-14 flex flex-col justify-between gap-10">
+          <div className="space-y-4">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FDE68A] bg-[#FEF3C7]/95 px-3.5 py-1 text-xs font-semibold text-[#92400E] shadow-xs">
+              CloThRACK Store &amp; Rack Finder
+            </span>
+            <h1 className={`${jakarta.className} max-w-3xl text-4xl sm:text-6xl font-extrabold leading-[1.05] text-white`}>
+              <span className="text-[#FFE22E]">See what&rsquo;s</span> on our racks before you come in
+            </h1>
+          </div>
 
-          <div className="mt-8 flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col-reverse gap-5 sm:flex-row sm:items-end sm:justify-between">
+            <p className="max-w-xl text-base sm:text-lg text-white/85">
+              Browse by who it&rsquo;s for, check what&rsquo;s in stock, and note the shelf. Everything here is in our store.
+            </p>
             <button
               type="button"
               onClick={scrollToProducts}
-              className="rounded-full bg-[#FFE22E] px-6 py-2.5 text-sm font-semibold text-[#1F1A14] cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-2 self-start sm:self-auto rounded-full bg-[#FFE22E] px-6 py-2.5 text-sm font-semibold text-[#1F1A14] cursor-pointer"
             >
-              Browse the racks
+              Browse the racks <ArrowRight className="h-4 w-4" />
             </button>
-            {categories.map((c) => (
-              <button
-                key={c.category_id}
-                type="button"
-                onClick={() => jumpToCategory(c.category_id)}
-                className="rounded-full border border-white/40 bg-white/10 px-4 py-2 text-sm text-white backdrop-blur hover:bg-white/20 cursor-pointer"
-              >
-                {c.category_name}
-              </button>
-            ))}
           </div>
+        </div>
+      </section>
+
+      {/* categories: same tiles as the manager dashboard, right after the hero */}
+      <section id="categories" className="mx-auto max-w-[1440px] px-4 sm:px-8 pt-10 scroll-mt-20">
+        <div className="rounded-3xl border border-white/70 bg-white/75 p-6 sm:p-10 shadow-xs backdrop-blur-2xl">
+          <div className="border-b border-[#EFE8DC] pb-6">
+            <h2 className="text-2xl font-bold text-[#1F1A14]">Categories</h2>
+            <p className="mt-0.5 text-sm text-[#6B6056]">Select a category to browse its items in the racks.</p>
+          </div>
+
+          {categoryCards.length === 0 ? (
+            <p className="py-10 text-center text-sm text-[#8A7F70]">{loading ? "Loading…" : "No categories yet."}</p>
+          ) : (
+            <div className="mt-8 flex flex-wrap justify-center gap-y-8">
+              {categoryCards.map(({ c, photo }) => (
+                <div key={c.category_id} className="group flex w-1/2 flex-col items-center px-2.5 sm:w-1/3 md:w-1/4 lg:w-1/6">
+                  <button
+                    type="button"
+                    onClick={() => jumpToCategory(c.category_id)}
+                    className="block aspect-square w-full max-w-[104px] cursor-pointer overflow-hidden focus:outline-none"
+                  >
+                    {photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={photo} alt={c.category_name} className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-[#F6F5F0]">
+                        <Package className="h-7 w-7 text-[#7A6F64] transition-colors group-hover:text-[#1F7A6F]" />
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToCategory(c.category_id)}
+                    className="mt-2.5 line-clamp-2 max-w-[130px] cursor-pointer text-center text-xs font-medium text-[#1F1A14] transition-colors focus:outline-none group-hover:text-[#1F7A6F]"
+                  >
+                    {c.category_name}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -782,24 +1391,12 @@ export default function StorePage() {
 
             <div className="flex items-end justify-between gap-4 pb-5">
               <div>
-                <h2 className={`${jakarta.className} text-2xl font-extrabold text-[#264653]`}>{activeLabel}</h2>
+                <h2 className={`${jakarta.className} text-2xl font-extrabold text-[#264653]`}>{listHeading}</h2>
                 <p className="text-sm text-[#5C5246]">
                   {loading ? "Loading…" : `${visible.length} ${visible.length === 1 ? "item" : "items"}`}
                 </p>
               </div>
-              <label className="relative flex items-center gap-2 text-sm text-[#5C5246]">
-                <span>Sort by</span>
-                <select
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as SortKey)}
-                  className="appearance-none rounded-full border border-[#D9CFBB] bg-white py-2 pl-4 pr-9 text-sm text-[#1F1A14] cursor-pointer"
-                >
-                  {SORT_OPTIONS.map((o) => (
-                    <option key={o.key} value={o.key}>{o.label}</option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4 text-[#5C5246]" />
-              </label>
+              <SortMenu value={sort} options={SORT_OPTIONS} onChange={setSort} />
             </div>
 
             {error && (
@@ -824,6 +1421,179 @@ export default function StorePage() {
           </main>
         </div>
       </div>
+      </>
+      )}
+
+      {view === "saved" && (
+        <div className="mx-auto max-w-[900px] px-4 sm:px-8 py-8 min-h-[70vh]">
+          <button
+            type="button"
+            onClick={() => setView("browse")}
+            className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#264653] cursor-pointer hover:underline"
+          >
+            <ArrowLeft className="h-4 w-4" /> Back to browsing
+          </button>
+          <div className="pb-6">
+            <h1 className={`${jakarta.className} text-3xl font-extrabold text-[#264653]`}>Saved items</h1>
+            <p className="mt-1 text-sm text-[#5C5246]">
+              Everything you&rsquo;ve saved, with its color, size and shelf. Swipe a row left to delete it, or use Edit for several at once.
+            </p>
+          </div>
+
+          {savedItems.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D9CFBB] bg-white/60 px-6 py-14 text-center">
+              <p className="font-semibold">Nothing saved yet</p>
+              <p className="mt-1 text-sm text-[#5C5246]">Tap the heart on any item to keep it here.</p>
+              <button
+                type="button"
+                onClick={() => setView("browse")}
+                className="mt-4 rounded-full bg-[#264653] px-5 py-2 text-sm font-medium text-white cursor-pointer"
+              >
+                Browse the racks
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* edit + sort bar, above the list */}
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#E8DFCF] pb-3">
+                {editMode ? (
+                  <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={toggleAll}
+                        className="h-4 w-4 accent-[#264653]"
+                      />
+                      Select all
+                    </label>
+                    <span className="text-[#8A7F70]">{selectedItems.length} selected</span>
+                    <button
+                      type="button"
+                      disabled={selectedItems.length === 0}
+                      onClick={() => removeMany(selectedItems.map(({ f }) => f.favorite_id))}
+                      className="flex items-center gap-1.5 rounded-full border border-[#F0C9C0] bg-[#FDECE8] px-4 py-1.5 font-medium text-[#C2410C] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-sm text-[#1F1A14]">
+                    Results: {sortedSaved.length} {sortedSaved.length === 1 ? "item" : "items"}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  {editMode ? (
+                    <button
+                      type="button"
+                      onClick={() => setEditMode(false)}
+                      className="rounded-full bg-[#264653] px-5 py-2 text-sm font-medium text-white cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  ) : (
+                    <Dropdown
+                      button={() => (
+                        <>
+                          <Pencil className="h-4 w-4 text-[#264653]" />
+                          <span>Edit</span>
+                          <ChevronDown className="h-4 w-4 text-[#5C5246]" />
+                        </>
+                      )}
+                    >
+                      {(close) => (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => { setEditMode(true); close(); }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-[#3D342B] cursor-pointer hover:bg-[#FBF7EE]"
+                          >
+                            <Check className="h-4 w-4" /> Select items
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              close();
+                              if (window.confirm("Remove all saved items?")) removeMany(savedItems.map(({ f }) => f.favorite_id));
+                            }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-[#C2410C] cursor-pointer hover:bg-[#FDECE8]"
+                          >
+                            <Trash2 className="h-4 w-4" /> Remove all
+                          </button>
+                        </>
+                      )}
+                    </Dropdown>
+                  )}
+                  <SortMenu value={savedSort} options={SAVED_SORT_OPTIONS} onChange={setSavedSort} />
+                </div>
+              </div>
+
+              <div className={`hidden sm:grid grid-cols-1 ${SAVED_COLS} gap-x-4 px-[17px] pb-2 text-xs font-semibold uppercase tracking-wide text-[#8A7F70]`}>
+                <input
+                  type="checkbox"
+                  aria-label="Select all saved items"
+                  checked={allSelected}
+                  onChange={toggleAll}
+                  className="h-4 w-4 cursor-pointer accent-[#264653]"
+                />
+                <span />
+                <span>Item</span>
+                <span>Price</span>
+                <span>Availability</span>
+              </div>
+              <div className="space-y-3">{sortedSaved.map(({ f, p }) => renderSaved(f, p))}</div>
+
+              {/* total of the checked items */}
+              {selectedItems.length > 0 && (
+                <div className="sticky bottom-4 z-20 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EADFCB] bg-white px-5 py-3 shadow-lg">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#5C5246]">
+                    <span className="font-semibold text-[#1F1A14]">
+                      {selectedItems.length} {selectedItems.length === 1 ? "item" : "items"} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFavs(new Set())}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#D9CFBB] bg-[#FBF7EE] px-2.5 py-0.5 text-xs font-medium text-[#5C5246] cursor-pointer hover:bg-[#F1EADB]"
+                    >
+                      <X className="h-3 w-3" /> Clear
+                    </button>
+                    {unpricedCount > 0 && (
+                      <span className="text-xs text-[#8A7F70]">
+                        ({unpricedCount} without a price not counted)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-[#5C5246]">
+                    Total{" "}
+                    <span className={`${jakarta.className} text-xl font-extrabold text-[#264653]`}>{peso(selectedTotal)}</span>
+                  </p>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      </div>
+
+      {/* ================= FOOTER ================= */}
+      <footer className="mt-auto border-t border-[#E8DCC4] bg-[#F8F1E3]/80 backdrop-blur-xl">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 py-5 text-center text-xs sm:text-sm font-medium text-[#6B6056]">
+          &copy; 2026, CloThRACK
+        </div>
+      </footer>
+
+      {notice && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#264653] px-5 py-2.5 text-sm text-white shadow-lg"
+        >
+          {notice}
+        </div>
+      )}
     </div>
   );
 }
