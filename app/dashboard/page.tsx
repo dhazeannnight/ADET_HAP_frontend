@@ -117,6 +117,7 @@ interface Category extends Timestamped {
   category_id: number;
   category_name: string;
   category_description?: string | null;
+  category_image?: string | null;
 }
 
 interface Product extends Timestamped {
@@ -2467,7 +2468,8 @@ export default function DashboardPage() {
   };
 
   const startEditingCategory = (cat: Category) => {
-    const existingImg = customImages[`category-${cat.category_id}`] || "";
+    const existingImg =
+      cat.category_image || customImages[`category-${cat.category_id}`] || "";
     setEditingCategory(cat);
     setCategoryImageMode(existingImg.startsWith("data:") ? "file" : "path");
     setCategoryForm({
@@ -2501,6 +2503,7 @@ export default function DashboardPage() {
             category_name: categoryForm.category_name.trim(),
             category_description:
               categoryForm.category_description.trim() || null,
+            category_image: categoryForm.category_image.trim() || null,
           },
         ],
         "Could not save category."
@@ -3375,7 +3378,8 @@ export default function DashboardPage() {
     if (viewTarget.kind === "category") {
       const cat = viewTarget.item;
       const count = products.filter((pr) => pr.category_id === cat.category_id).length;
-      const thumb = customImages[`category-${cat.category_id}`] || "";
+      const thumb =
+        cat.category_image || customImages[`category-${cat.category_id}`] || "";
       return (
         <DetailsModal
           title={cat.category_name}
@@ -3673,7 +3677,9 @@ export default function DashboardPage() {
               (p) => p.category_id === cat.category_id
             );
             const dedicatedCatImg =
-              customImages[`category-${cat.category_id}`] || "";
+              cat.category_image ||
+              customImages[`category-${cat.category_id}`] ||
+              "";
             const sampleProdWithImg = catProducts.find(
               (p) => p.product_image || customImages[`product-${p.product_id}`]
             );
@@ -3780,6 +3786,7 @@ export default function DashboardPage() {
               (p) => p.product_image || customImages[`product-${p.product_id}`]
             );
             const thumb =
+              cat.category_image ||
               customImages[`category-${cat.category_id}`] ||
               (sampleProd
                 ? sampleProd.product_image ||

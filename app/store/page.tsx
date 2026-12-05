@@ -20,7 +20,7 @@ const API_BASE =
 const STORE_VIDEOS = ["/video1.mp4", "/video2.mp4", "/video3.mp4", "/video4.mp4"];
 
 /* ---------- types ---------- */
-interface Category { category_id: number; category_name: string }
+interface Category { category_id: number; category_name: string; category_image?: string | null }
 interface Product {
   product_id: number;
   category_id: number;
@@ -591,7 +591,7 @@ export default function StorePage() {
       categories.map((c) => {
         const list = shown.filter((p) => p.category_id === c.category_id);
         const photoOwner = list.find((p) => productPhoto(p));
-        const photo = customImages[`category-${c.category_id}`] || (photoOwner ? productPhoto(photoOwner) : "");
+        const photo = c.category_image || customImages[`category-${c.category_id}`] || (photoOwner ? productPhoto(photoOwner) : "");
         return { c, count: list.length, photo };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
